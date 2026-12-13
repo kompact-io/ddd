@@ -1,0 +1,24 @@
+// Chat text is Markdown. markdown-it with raw HTML off escapes any HTML in
+// the text and refuses `javascript:` and similar links, so its output is
+// safe for `v-html` without a sanitiser. Links open in a new tab; images
+// aren't loaded: they are shown as a link, their alt text as its text.
+import MarkdownIt from "markdown-it";
+
+const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
+
+md.renderer.rules.link_open = (tokens, i, options, env, self) => {
+  tokens[i].attrSet("target", "_blank");
+  tokens[i].attrSet("rel", "noopener noreferrer");
+  return self.renderToken(tokens, i, options);
+};
+
+md.renderer.rules.image = (tokens, i, options, env, self) => {
+  const t = tokens[i];
+  const alt = self.renderInlineAsText(t.children, options, env) || "image";
+  const src = t.attrGet("src"); // "" if markdown-it refused it
+  if (!src) return md.utils.escapeHtml(alt);
+  return `<a href="${md.utils.escapeHtml(src)}" target="_blank" rel="noopener noreferrer">${md.utils.escapeHtml(alt)}</a>`;
+};
+
+/** Chat text (Markdown) as HTML. */
+export const render = (text) => md.render(text);

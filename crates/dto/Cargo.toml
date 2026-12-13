@@ -1,0 +1,21 @@
+[package]
+name = "ddd-dto"
+description = "DDD HTTP surface: routes, capabilities document, headers, errors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["std"]
+# `Expires` (HTTP-date) formatting and parsing. Everything else is
+# no_std + alloc.
+std = ["dep:httpdate"]
+
+[dependencies]
+ddd-core.workspace = true
+httpdate = { workspace = true, optional = true }
+
+[lints]
+workspace = true

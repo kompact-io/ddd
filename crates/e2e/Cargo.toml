@@ -1,0 +1,20 @@
+[package]
+name = "ddd-e2e"
+description = "DDD end-to-end tests: ddd-server and ddd-client over HTTP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+ddd-core.workspace = true
+ddd-dto.workspace = true
+ddd-client = { workspace = true, features = ["cli", "feed"] }
+ddd-server.workspace = true
+axum.workspace = true
+tokio.workspace = true
+redb.workspace = true
+
+[lints]
+workspace = true

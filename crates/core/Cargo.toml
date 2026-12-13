@@ -1,0 +1,20 @@
+[package]
+name = "ddd-core"
+description = "DDD protocol core: types, encoding, hashing, signing, verification (no_std + alloc)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ed25519-dalek.workspace = true
+sha2.workspace = true
+data-encoding.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+curve25519-dalek.workspace = true
+
+[lints]
+workspace = true

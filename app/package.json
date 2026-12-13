@@ -1,0 +1,24 @@
+{
+  "name": "ddd-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "idb-keyval": "^6.3.0",
+    "markdown-it": "^15.0.3",
+    "qr-scanner": "^1.4.2",
+    "qrcode-generator": "^2.0.4",
+    "vue": "^3.5.47"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
+    "fake-indexeddb": "^6.2.9",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

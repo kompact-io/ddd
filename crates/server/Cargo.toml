@@ -1,0 +1,27 @@
+[package]
+name = "ddd-server"
+description = "DDD HTTP service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ddd-core.workspace = true
+ddd-dto = { workspace = true, features = ["std"] }
+# Precomputed tables: faster signature checks. Only host builds that
+# include this crate get them; ddd-core's own cross builds do not.
+ed25519-dalek = { workspace = true, features = ["fast"] }
+axum.workspace = true
+tokio.workspace = true
+redb.workspace = true
+clap.workspace = true
+tower-http.workspace = true
+http-body-util.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+
+[lints]
+workspace = true

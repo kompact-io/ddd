@@ -1,0 +1,77 @@
+[package]
+name = "ddd-client"
+description = "DDD client: sans-IO protocol and pattern clients, an HTTP transport, and the `ddd` CLI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The protocol (`proto`) is always there; patterns come as features on it,
+# each on the features of the docs it depends on. Without `std` and `cli`,
+# the crate is no_std + alloc.
+[features]
+default = ["cli"]
+# `Expires` parsing (HTTP-date, via ddd-dto).
+std = ["ddd-dto/std"]
+# docs/pattern-capability.md: seeds, caps, sealing.
+capability = ["dep:chacha20poly1305"]
+# docs/pattern-pointer.md: a ref naming a sealed target.
+pointer = ["capability"]
+# docs/pattern-feed.md: a chain of entries behind a pointer.
+feed = ["pointer", "dep:minicbor"]
+# docs/pattern-identity.md: identities, derived authors, certificates.
+identity = ["capability"]
+# docs/pattern-chat.md: members' messages under a shared seed, behind
+# pointers; setups as text; chat state as CBOR bytes.
+chat = ["identity", "pointer", "dep:minicbor", "dep:data-encoding"]
+# The blocking reqwest transport (`http`), over every pattern, and the
+# `ddd` binary.
+cli = [
+  "std",
+  "chat",
+  "dep:reqwest",
+  "dep:rustls",
+  "dep:clap",
+  "dep:anyhow",
+  "dep:getrandom",
+  "dep:pulldown-cmark",
+]
+# JavaScript bindings (`wasm`, the `ddd-wasm` package): identity, chat, and
+# the sans-IO operations driven from JS. For wasm32-unknown-unknown.
+wasm = ["std", "chat", "dep:wasm-bindgen", "dep:js-sys"]
+
+[[bin]]
+name = "ddd"
+path = "src/bin/ddd/main.rs"
+required-features = ["cli"]
+
+[dependencies]
+ddd-core.workspace = true
+ddd-dto.workspace = true
+chacha20poly1305 = { workspace = true, optional = true }
+minicbor = { workspace = true, optional = true }
+data-encoding = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+pulldown-cmark = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
+js-sys = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+data-encoding.workspace = true
+
+[[example]]
+name = "pattern_vectors"
+required-features = ["chat", "feed"]
+
+[[test]]
+name = "pattern_vectors"
+required-features = ["chat", "feed"]
+
+[lints]
+workspace = true

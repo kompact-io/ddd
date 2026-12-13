@@ -1,0 +1,77 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/core",
+  "crates/dto",
+  "crates/server",
+  "crates/client",
+  "crates/e2e",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[workspace.dependencies]
+ddd-core = { path = "crates/core" }
+ddd-dto = { path = "crates/dto", default-features = false }
+ddd-client = { path = "crates/client", default-features = false }
+ddd-server = { path = "crates/server" }
+# Ed25519 with strict verification; keys from a caller's 32-byte seed.
+# No `fast` (precomputed tables): keeps ddd-core small on microcontrollers.
+# `zeroize` wipes signing keys on drop.
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.11.3", default-features = false }
+# base64url (digests and authors in paths).
+data-encoding = { version = "2.11.1", default-features = false, features = ["alloc"] }
+# ddd-client patterns: sealing (`capability`) and feed entries in CBOR
+# (`feed`). `zeroize` wipes the cipher's key.
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+minicbor = { version = "2.3.1", default-features = false, features = ["alloc"] }
+# HTTP-date (`Expires`) in ddd-dto; std only, no dependencies.
+httpdate = "1.0.3"
+# JSON: test vectors (dev-dependencies).
+# Scalar arithmetic, for vectors only: to forge a small-order-R signature.
+serde_json = "1.0.145"
+curve25519-dalek = { version = "5.1.0", default-features = false }
+# ddd-server: HTTP service, storage, configuration. tower only in its tests
+# (`oneshot` against the router in memory).
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "signal"] }
+redb = "5.0.1"
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+# ddd-server: CORS, for the browser app on another origin.
+tower-http = { version = "0.7.1", default-features = false, features = ["cors"] }
+# ddd-server: tell a body over the limit from other read errors.
+http-body-util = "0.1.5"
+# ddd-client `cli`: blocking HTTP over rustls on ring (no aws-lc, no
+# openssl); ddd-client installs the ring provider.
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# ddd-client `wasm`: JavaScript bindings (the `ddd-wasm` package). These two
+# move together, and only to a version nixpkgs has as `wasm-bindgen-cli_X_Y_Z`.
+wasm-bindgen = "=0.2.130"
+js-sys = "=0.3.107"
+# The `ddd` binary (ddd-client `cli`): arguments, errors, OS randomness,
+# and Markdown in messages, styled
+# on a terminal (pulldown-cmark without default features: no HTML writer,
+# no getopts).
+clap = { version = "4.6.10", features = ["derive", "env"] }
+anyhow = "1.0.105"
+getrandom = "0.4.4"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+
+[workspace.metadata.crane]
+name = "ddd"
