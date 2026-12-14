@@ -22,3 +22,17 @@ md.renderer.rules.image = (tokens, i, options, env, self) => {
 
 /** Chat text (Markdown) as HTML. */
 export const render = (text) => md.render(text);
+
+function tokenText(token) {
+  if (token.children) return token.children.map(tokenText).join("");
+  if (["text", "code_inline", "code_block", "fence"].includes(token.type)) return token.content;
+  if (token.type === "hardbreak" || token.type === "softbreak") return " ";
+  return "";
+}
+
+/** A single-line plain-text summary for interpolation, never HTML output. */
+export function textPreview(markdown) {
+  const text = md.parse(markdown, {}).map(tokenText).join(" ").replace(/\s+/g, " ").trim();
+  const chars = Array.from(text);
+  return chars.length <= 100 ? text : `${chars.slice(0, 99).join("")}…`;
+}

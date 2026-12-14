@@ -76,6 +76,16 @@ impl Identity {
     pub fn id(&self) -> String {
         b64(&self.0.key.verifying_key())
     }
+
+    /// Whether text has the verifying key format used by `id`.
+    #[wasm_bindgen(js_name = isVerifyingIdentity)]
+    pub fn is_verifying_identity(text: &str) -> bool {
+        b64url_decode_32(text)
+            .ok()
+            // The certificate decoder uses the same canonical point check.
+            .and_then(|bytes| ddd_core::refs::author(&bytes).ok())
+            .is_some_and(|key| !key.is_weak())
+    }
 }
 
 /// A request to send: `fetch(server + path, request)`. `body` is
@@ -307,6 +317,12 @@ impl Chat {
     #[wasm_bindgen(getter)]
     pub fn server(&self) -> String {
         self.0.server.clone()
+    }
+
+    /// Change the configured server, keeping membership and message cursors.
+    #[wasm_bindgen(setter)]
+    pub fn set_server(&mut self, server: String) {
+        self.0.server = server;
     }
 
     /// Your author in this chat: one per identity and chat, so a key for

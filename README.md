@@ -30,9 +30,16 @@ wasm-bindgen --target web --out-dir app/ddd-wasm --out-name ddd \
 cd app && pnpm install && pnpm dev
 ```
 
-Open the URL it prints (`http://localhost:5173`). The app makes its
-identity on first load and keeps it, with its chats, in the browser's
-IndexedDB; a private window is a fresh user.
+Open the URL it prints (`http://localhost:5173`). On first use, choose
+**Generate signing key** or **Import signing key**. The app keeps the key
+and chats in the browser's IndexedDB; a private window starts without a key.
+
+Settings shows your shareable verifying identity. The download icon saves
+`ddd-signing-key.bin`, the raw 32 Ed25519 signing-key bytes with no header,
+encoding or newline. Keep this file safe and never share it. Importing it on
+the identity setup screen restores the identity, not its chats. The red trash
+icon removes only the saved signing key on this device. Existing chats are
+read-only without their original signing key.
 
 **3. CLI user.** Make an identity in a throwaway state directory:
 

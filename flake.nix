@@ -158,7 +158,7 @@
         # its check phase. pnpmDeps' hash pins app/pnpm-lock.yaml's packages.
         ddd-app = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
           pname = "ddd-app";
-          inherit (commonArgs) version;
+          inherit (lib.importJSON ./app/package.json) version;
           src = ./app;
           pnpmDeps = pkgs.fetchPnpmDeps {
             inherit (finalAttrs) pname version src;
@@ -170,7 +170,10 @@
             pkgs.pnpm
             pkgs.pnpmConfigHook
           ];
-          env.DDD_WASM = ddd-wasm;
+          env = {
+            DDD_WASM = ddd-wasm;
+            DDD_GIT_REF = self.dirtyRev or self.rev or "unknown";
+          };
           buildPhase = "pnpm build";
           doCheck = true;
           checkPhase = "pnpm test";

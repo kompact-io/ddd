@@ -48,6 +48,14 @@ For the user.
 
 **App**
 
+- Download the local Events log as JSON Lines (`.jsonl`). Export only the
+  existing event timestamps and codes, never message text, chat codes,
+  server URLs, keys, or raw errors.
+- Let users change the server for an existing chat. Decide how members
+  coordinate the switch and what happens to data stored on the old server.
+- Keep the Refresh button still during refresh. Show a separate
+  last-updated timestamp that advances after a successful refresh.
+- Let users configure the polling interval in Settings.
 - Local nicknames for members.
 - Flag a new member's id seen in another chat (the CLI does).
 - Your other devices' messages aren't shown: chat doesn't read your own
