@@ -74,10 +74,9 @@ fileSystems."/var/lib/private/ddd-server" = {
   device = "/dev/disk/by-label/ddd";
   fsType = "ext4";
 };
-services.nginx.virtualHosts."ddd.example.org" = {
-  enableACME = true;
-  forceSSL = true;
-  locations."/".proxyPass = "http://127.0.0.1:3000";
+services.caddy = {
+  enable = true;
+  virtualHosts."ddd.example.org".extraConfig = "reverse_proxy 127.0.0.1:3000";
 };
 ```
 
