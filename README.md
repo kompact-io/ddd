@@ -63,65 +63,56 @@ Inside the shell, the usual `cargo build`, `cargo test` and `cargo nextest run` 
 
 ## Ad-hoc deployment
 
-Use a **NixOS** host (or any systemd host with Nix) with the same Linux
-system as the build (`x86_64-linux` or `aarch64-linux`), and Nix with
-flakes on the build machine. The SSH account must be able to import the
-closure into the host's Nix store (`ssh-ng`, with Nix trust or signatures)
-and run the bundle's scripts as root. No DDD secrets are needed.
+Needs: a systemd host with Nix (NixOS here), on the same system as the
+build machine; an SSH login there that can `nix copy` and `sudo`.
 
-### Host setup
+**1. Set up the host (once).** In its NixOS configuration, a dedicated
+volume sized for the storage budget, and an HTTPS proxy to the server:
 
-- **Storage:** a dedicated filesystem on a finite volume, sized for the
-  storage budget and mounted at `/var/lib/private/ddd-server` (the
-  service runs as a systemd `DynamicUser`; `/var/lib/ddd-server` links
-  there). The unit won't start without the mount and stops if it goes
-  away. The database is `/var/lib/ddd-server/ddd.redb`. If the volume
-  fills, writes fail: grow the volume and its filesystem, then restart
-  `ddd-server.service`.
-- **Config:** `/etc/ddd-server.toml`, world-readable. It may be empty;
-  activation refuses to run without it. Flat keys `max_blob_size`,
-  `max_blob_lifetime`, `max_ref_lifetime` and `sweep_interval` (bytes and
-  seconds). The unit sets `DDD_LISTEN` and `DDD_DATA`, which beat the file.
-- **Proxy:** the server listens on `127.0.0.1:3000`. Forward `/info` and
-  `/ddd/v1/` (and its subpaths) verbatim from a stable HTTPS hostname,
-  allowing `PUT` and `OPTIONS` and keeping the server's CORS headers. Don't
-  cache `/info`. Use that HTTPS origin as the server in the Pages app.
+```nix
+fileSystems."/var/lib/private/ddd-server" = {
+  device = "/dev/disk/by-label/ddd";
+  fsType = "ext4";
+};
+services.nginx.virtualHosts."ddd.example.org" = {
+  enableACME = true;
+  forceSSL = true;
+  locations."/".proxyPass = "http://127.0.0.1:3000";
+};
+```
 
-### Activation
+Then create the config file (empty means defaults):
 
-From a clean checkout, with `host` the SSH destination:
+```sh
+ssh "$host" sudo touch /etc/ddd-server.toml
+```
+
+**2. Deploy** (again for each new version), from a clean checkout:
 
 ```sh
 bundle=$(nix build .#adhoc-deploy --no-link --print-out-paths)
 nix copy --to "ssh-ng://$host" "$bundle"
-ssh "$host" "sudo $bundle/bin/activate"
+ssh "$host" sudo "$bundle/bin/activate"
 ```
 
-Activation pins the bundle as a GC root at `/run/ddd-adhoc`, links its
-unit into `/run/systemd/system` and restarts the server. It refuses if
-the host already defines `ddd-server.service` (unit, mask or drop-in).
-Run it again with a new bundle to redeploy. On failure, see
-`journalctl -u ddd-server.service`.
-
-### Verification
-
-Built from the same checkout, the CLI compares the server's `/info` with
-its own build:
+**3. Check** that the server runs this build, then try a chat from the
+Pages app with `https://ddd.example.org` as its server:
 
 ```sh
-nix shell .#ddd-client -c ddd server --share-server "$url"
+nix shell .#ddd-client -c ddd server --share-server https://ddd.example.org
 ```
 
-Then try a chat from the Pages app against `$url`.
-
-### Deactivation
+**4. Stop:**
 
 ```sh
-ssh "$host" "sudo $bundle/bin/deactivate"
+ssh "$host" sudo "$bundle/bin/deactivate"
 ```
 
-Deactivation stops the server and removes the runtime unit and GC root.
-Reboot does the same. The config, filesystem and database survive both.
+Stopping or rebooting removes the service; the config and database
+(`/var/lib/ddd-server/ddd.redb`) stay. Logs: `journalctl -u ddd-server`.
+Config keys: `max_blob_size`, `max_blob_lifetime`, `max_ref_lifetime`,
+`sweep_interval` (bytes, seconds). If the volume fills, writes fail: grow
+it and restart `ddd-server`.
 
 ## Layout
 
