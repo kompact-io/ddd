@@ -1,4 +1,4 @@
-# DDD
+# <img src="app/public/icon.svg" alt="" width="28" height="28"> DDD
 
 A digital dead drop: content-addressed blobs and signed, updatable refs on an
 HTTP store that neither reader nor writer has to trust. The spec is
