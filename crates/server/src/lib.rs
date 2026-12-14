@@ -104,15 +104,21 @@ impl IntoResponse for Fail {
 type Result<T, E = Fail> = std::result::Result<T, E>;
 
 impl App {
-    /// A service on `db` (tables are created if missing), enforcing and
-    /// advertising `caps`. Refuses a maximum blob lifetime shorter than the
-    /// maximum ref lifetime.
-    pub fn new(db: Database, caps: Capabilities, now: Clock) -> Result<App, String> {
+    /// Check the advertised limits without opening the database.
+    pub fn validate_capabilities(caps: &Capabilities) -> Result<(), String> {
         if caps.max_blob_lifetime < caps.max_ref_lifetime {
             return Err(
                 "the maximum blob lifetime must be at least the maximum ref lifetime".into(),
             );
         }
+        Ok(())
+    }
+
+    /// A service on `db` (tables are created if missing), enforcing and
+    /// advertising `caps`. Refuses a maximum blob lifetime shorter than the
+    /// maximum ref lifetime.
+    pub fn new(db: Database, caps: Capabilities, now: Clock) -> Result<App, String> {
+        Self::validate_capabilities(&caps)?;
         Ok(App {
             db: Arc::new(Db::new(db).map_err(|e| e.to_string())?),
             caps: Arc::new(caps),
