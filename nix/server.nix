@@ -26,10 +26,9 @@ in
       bindsTo = [ mount ];
       after = [ mount ];
       unitConfig.AssertPathIsMountPoint = storage;
-      # The environment beats the config file, so the file can't move these.
+      # The environment beats the config file, so the file can't move the data.
       environment = {
         DDD_CONFIG = "/etc/ddd-server.toml";
-        DDD_LISTEN = "127.0.0.1:3000";
         DDD_DATA = "/var/lib/ddd-server/ddd.redb";
       };
       serviceConfig = {

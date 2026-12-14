@@ -76,11 +76,12 @@ fileSystems."/var/lib/private/ddd-server" = {
 };
 services.caddy = {
   enable = true;
-  virtualHosts."ddd.example.org".extraConfig = "reverse_proxy 127.0.0.1:3000";
+  virtualHosts."ddd.example.org".extraConfig = "reverse_proxy 127.0.0.1:8080";
 };
 ```
 
-Then create the config file (empty means defaults):
+Then create the config file. Empty means defaults, listening on
+`127.0.0.1:8080`; set `listen` to use another port:
 
 ```sh
 ssh "$host" sudo touch /etc/ddd-server.toml
@@ -109,7 +110,7 @@ ssh "$host" sudo "$bundle/bin/deactivate"
 
 Stopping or rebooting removes the service; the config and database
 (`/var/lib/ddd-server/ddd.redb`) stay. Logs: `journalctl -u ddd-server`.
-Config keys: `max_blob_size`, `max_blob_lifetime`, `max_ref_lifetime`,
+Config keys: `listen`, `max_blob_size`, `max_blob_lifetime`, `max_ref_lifetime`,
 `sweep_interval` (bytes, seconds). If the volume fills, writes fail: grow
 it and restart `ddd-server`.
 
