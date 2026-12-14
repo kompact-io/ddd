@@ -290,7 +290,7 @@
               pname = "ddd-client-features";
               doInstallCargoArtifacts = false;
               buildPhaseCargoCommand = ''
-                for f in "" std capability pointer feed identity chat cli wasm; do
+                for f in "" std capability pointer feed identity read-sharing chat cli wasm; do
                   cargo test --locked -p ddd-client --no-default-features --features "$f"
                 done
               '';

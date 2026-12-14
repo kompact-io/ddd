@@ -1,6 +1,6 @@
 export const EVENT_LIMIT = 150;
 
-// No labels, URLs, keys, setup strings, message content, or raw exceptions.
+// No labels, URLs, keys, share codes, message content, or raw exceptions.
 export const eventLabels = Object.freeze({
   started: "Chat started on this device",
   joined: "Member code accepted through Join",

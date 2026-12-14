@@ -74,7 +74,7 @@ impl Pointer {
 /// under the maximum, `min(60 s, max / 10)`, for clock skew.
 pub fn expiry(caps: &Capabilities, now: u64) -> u64 {
     let max = caps.max_ref_lifetime;
-    now + max - SKEW.min(max / 10)
+    now.saturating_add(max - SKEW.min(max / 10))
 }
 
 /// The `seq` and expiry of the last ref a reader accepted.
@@ -107,7 +107,7 @@ fn read_ref(
         resp,
         &cap.key,
         now,
-        caps.max_ref_lifetime + SKEW,
+        caps.max_ref_lifetime.saturating_add(SKEW),
     )?)
 }
 

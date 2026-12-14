@@ -58,7 +58,7 @@ export function availableRoute(route, chats, contacts) {
   if (route.key) {
     const chat = chats.find((c) => c.key === route.key);
     if (!chat) return { view: "chats" };
-    if (route.invite && (chat.archived || !chat.setup)) {
+    if (route.invite && (chat.archived || !chat.writable)) {
       return { view: "chat-settings", key: chat.key };
     }
   }

@@ -4,10 +4,13 @@
 
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use ddd_client::patterns::capability::{KEY_LABEL, ReadCap, Seed, WriteCap};
-use ddd_client::patterns::chat::{Message, Setup};
+use ddd_client::patterns::chat::{Body, ChatCert, Invite, Message, chat_id};
 use ddd_client::patterns::feed::Entry;
 use ddd_client::patterns::identity::{AUTHOR_LABEL, CERT_LABEL, Cert, Id};
 use ddd_client::patterns::pointer::Pointer;
+use ddd_client::patterns::read_sharing::{Fetch, Link};
+use ddd_client::patterns::{Operation, Step};
+use ddd_client::proto::Response;
 use ddd_core::{Digest, Ref, RefSigned, SigningKey, VerifyingKey, hash};
 use serde_json::Value as Json;
 
@@ -161,21 +164,83 @@ fn entry_reject() {
 }
 
 #[test]
-fn setup() {
-    for v in list(&vectors(), "setup") {
-        let text = v["text"].as_str().unwrap();
-        let s = Setup {
+fn invite() {
+    for v in list(&vectors(), "invite") {
+        let invite = Invite {
             seed: Seed(arr(v, "seed")),
-            cert: Cert::from_bytes(&arr(v, "cert")).unwrap(),
+            inviter: ChatCert::from_bytes(&hex(v, "cert")).unwrap(),
             server: v["server"].as_str().unwrap().into(),
+            roster: v["roster"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| {
+                    ChatCert::from_bytes(&HEXLOWER.decode(s.as_str().unwrap().as_bytes()).unwrap())
+                        .unwrap()
+                })
+                .collect(),
         };
-        assert!(s.cert.verify());
-        // Both ways: the setup's text, and the text's setup.
-        assert_eq!(s.to_string(), text);
-        assert_eq!(text.parse(), Ok(s));
-        let data = [&hex(v, "seed")[..], &hex(v, "cert")].concat();
-        let want = format!("ddd:v1:chat:{}:", BASE64URL_NOPAD.encode(&data));
-        assert_eq!(text.strip_prefix(&want), v["server"].as_str());
+        let chat = hash::hash("ddd/v1/chat/id", &[&invite.seed.0]);
+        assert_eq!(chat, arr(v, "chat_id"));
+        assert_eq!(chat_id(&invite.seed), chat);
+        let c = invite.inviter;
+        let id_signed = [b"ddd/v1/chat/cert".as_slice(), &chat, c.author.as_bytes()].concat();
+        let author_signed = [
+            b"ddd/v1/chat/cert/author".as_slice(),
+            &chat,
+            c.id.as_bytes(),
+            c.author.as_bytes(),
+            &c.id_sig.to_bytes(),
+        ]
+        .concat();
+        assert_eq!(id_signed, hex(v, "id_signed"));
+        assert_eq!(author_signed, hex(v, "author_signed"));
+        assert!(c.id.verify_strict(&id_signed, &c.id_sig).is_ok());
+        assert!(
+            c.author
+                .verify_strict(&author_signed, &c.author_sig)
+                .is_ok()
+        );
+        assert_eq!(invite.to_cbor(), hex(v, "cbor"));
+        let checked = Invite::from_cbor(&hex(v, "cbor")).unwrap();
+        assert_eq!(checked.invite, invite);
+        assert_eq!(checked.bad_roster, 0);
+    }
+}
+
+#[test]
+fn read_share() {
+    for v in list(&vectors(), "read_share") {
+        let text = v["cap_b64"].as_str().unwrap();
+        let raw = arr(v, "raw");
+        let cap = ReadCap::from_raw(&raw).unwrap();
+        assert_eq!(cap, ReadCap::from(&self::cap(v)));
+        assert_eq!(cap.to_base64(), text);
+        assert_eq!(BASE64URL_NOPAD.encode(&raw), text);
+        let link: Link = v["uri"].as_str().unwrap().parse().unwrap();
+        assert_eq!(link.cap, cap);
+        assert_eq!(link.server(), Some("http://[::1]:8080/ddd"));
+        assert_eq!(link.hint(), Some("chat.invite"));
+        let now = v["now"].as_str().unwrap().parse().unwrap();
+        let caps = ddd_dto::Capabilities {
+            max_blob_size: 1024,
+            max_blob_lifetime: 2000,
+            max_ref_lifetime: 1000,
+        };
+        let reference = Ref::decode(&hex(v, "ref")).unwrap();
+        assert_eq!((reference.seq, reference.expire_at), (0, now + 940));
+        let ok = |body| Response {
+            status: 200,
+            body,
+            ..Response::default()
+        };
+        let Step::Next(fetch) = Fetch::new(cap, caps, now).read(&ok(hex(v, "ref"))).unwrap() else {
+            panic!("needs blob")
+        };
+        let Step::Done(plain) = fetch.read(&ok(hex(v, "blob"))).unwrap() else {
+            panic!("finished")
+        };
+        assert_eq!(plain, Some(hex(v, "plaintext")));
     }
 }
 
@@ -188,7 +253,17 @@ fn message() {
             n: int("n"),
             time: int("time"),
             prev: digest(v, "prev"),
-            text: hex(v, "text"),
+            body: {
+                let body = v["body"].as_array().unwrap();
+                let data = HEXLOWER
+                    .decode(body[1].as_str().unwrap().as_bytes())
+                    .unwrap();
+                match body[0].as_u64().unwrap() {
+                    0 => Body::Text(data),
+                    1 => Body::intro(ChatCert::from_bytes(&data).unwrap()),
+                    _ => panic!("bad tag"),
+                }
+            },
         };
         assert_eq!(m.to_cbor(), hex(v, "cbor"));
         assert_eq!(Message::from_cbor(&hex(v, "cbor")), Some(m.clone()));

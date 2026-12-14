@@ -9,7 +9,7 @@
 // if `Chat.record` (a compare-and-set on what's held) accepts them, so a
 // message is never shown twice, nor a change lost.
 import { createStore, del, entries, get, set, update } from "idb-keyval";
-import { Chat, Identity, capsRequest, readCaps } from "ddd-wasm";
+import { Chat, Identity, Invite, ReadLink, SharePublish, capsRequest, readCaps } from "ddd-wasm";
 import { eventRecords, EVENT_LIMIT, isEventCode } from "./events.js";
 import { serverUrl } from "./server.js";
 
@@ -70,7 +70,7 @@ export function client({ db = "ddd", fetch = globalThis.fetch } = {}) {
 
   const view = (id, key, rec) => {
     const c = Chat.fromBytes(id, rec.state);
-    return { ...rec, key, server: c.server, setup: c.author === key ? c.setup() : null, members: c.members() };
+    return { ...rec, key, server: c.server, writable: c.author === key, members: c.members().map(viewMember) };
   };
   async function load(key) {
     const rec = await get(key, chatsDb);
@@ -95,7 +95,7 @@ export function client({ db = "ddd", fetch = globalThis.fetch } = {}) {
 
   // Send a ddd-wasm request to `server`; read the response with `read`.
   async function call(server, req, read) {
-    const init = { method: req.method, headers: req.headers, body: req.body, cache: "no-store", signal: AbortSignal.timeout(10000) };
+    const init = { method: req.method, headers: req.headers, body: req.body, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000) };
     const r = await fetch(server.replace(/\/+$/, "") + req.path, init);
     return read(r.status, r.headers, new Uint8Array(await r.arrayBuffer()));
   }
@@ -107,6 +107,29 @@ export function client({ db = "ddd", fetch = globalThis.fetch } = {}) {
   }
 
   const caps = (server) => call(server, capsRequest(), readCaps);
+
+  async function readShare(code, fallback) {
+    const link = new ReadLink(code);
+    const route = link.server ?? (fallback || await get("server", store));
+    if (!route) throw new Error("Enter the share server.");
+    const server = serverUrl(route);
+    const op = await run(server, link.fetch(await caps(server), now()));
+    return { server, bytes: op.result() };
+  }
+
+  async function publishShare(server, bytes, hint) {
+    const op = await run(server, new SharePublish(await caps(server), bytes, now(), random(112)));
+    return op.code(server, hint);
+  }
+
+  async function writableChat(key) {
+    const id = await identity();
+    const rec = await load(key);
+    requireActive(rec);
+    const c = Chat.fromBytes(id, rec.state);
+    requireAuthor(c, key);
+    return { id, c };
+  }
 
   // Change a stored chat in one transaction: `f(rec, chat)` changes `rec`
   // and the Chat of its state, which is saved after.
@@ -124,6 +147,22 @@ export function client({ db = "ddd", fetch = globalThis.fetch } = {}) {
       },
       chatsDb,
     );
+  }
+
+  async function publishMessage(key, text, introAuthor) {
+    const { id, c } = await writableChat(key);
+    const time = now();
+    const limits = await caps(c.server);
+    const nonces = [random(24), random(24)];
+    const sending = introAuthor
+      ? c.introduce(introAuthor, limits, time, ...nonces)
+      : c.send(limits, text, time, ...nonces);
+    const op = await run(c.server, sending);
+    await change(key, id.id, (rec, c) => {
+      c.recordSent(op);
+      const intro = introAuthor && c.members().find((m) => m.author === introAuthor);
+      rec.log.push({ from: null, time, rx: Date.now(), ...(intro ? { intro: viewMember(intro) } : { text }) });
+    });
   }
 
   return {
@@ -255,46 +294,96 @@ export function client({ db = "ddd", fetch = globalThis.fetch } = {}) {
       return c.author;
     },
 
-    /**
-     * A setup's text, scanned or pasted: add its giver to the chat it is
-     * for, or join that chat as `name`. Its key; throws if the setup can't
-     * be used.
-     */
-    async scan(text, name) {
+    async publishCode(key, shareServer, { roster = false, reply = false } = {}) {
+      const { c } = await writableChat(key);
+      return publishShare(serverUrl(shareServer || c.server),
+        reply ? c.replyBytes() : c.inviteBytes(roster), reply ? "chat.reply" : "chat.invite");
+    },
+
+    /** Check an invite without changing the local roster. */
+    async previewInvite(code, shareServer, expectedId) {
       const id = await identity();
-      const joined = Chat.join(id, text);
-      if (!joined.members().length) throw new Error("That is your own setup.");
-      serverUrl(joined.server);
+      const { server, bytes } = await readShare(code, shareServer);
+      if (!bytes) return null;
+      const invite = Invite.fromBytes(bytes);
+      const inviter = viewMember(invite.inviter);
+      if (inviter.id === id.id) throw new Error("That is your own invite.");
+      const joined = Chat.join(id, invite, invite.server, expectedId);
+      const rec = await get(joined.author, chatsDb);
+      const known = rec ? Chat.fromBytes(id, rec.state) : joined;
+      if (rec) {
+        requireActive(rec);
+        known.acceptInvite(invite, expectedId);
+      }
+      const chatServer = serverUrl(known.server);
+      const accepted = new Set([joined.author, ...known.members().map((m) => m.author)]);
+      let badRoster = invite.badRoster;
+      const roster = [];
+      for (const member of invite.roster()) {
+        try {
+          known.checkMember(member.certificate);
+          if (!accepted.has(member.author)) {
+            accepted.add(member.author);
+            roster.push({ ...viewMember(member), certificate: member.certificate });
+          }
+        } catch {
+          badRoster++;
+        }
+      }
+      return { invite, inviter, roster, badRoster, chatServer, shareServer: server, ownId: id.id, expectedId };
+    },
+
+    /** Explicitly accept an inviter and any selected roster entries. */
+    async acceptInvite(offer, name, selected = []) {
+      const id = await identity(offer.ownId);
+      const { invite, expectedId, chatServer, shareServer } = offer;
+      const joined = Chat.join(id, invite, chatServer, expectedId);
+      const reply = await publishShare(shareServer, joined.replyBytes(), "chat.reply");
+      await identity(id.id);
+      let skipped = 0;
       await update(
         joined.author,
         (rec) => {
-          if (!rec) return blank(name || "chat", joined);
-          requireActive(rec);
-          const c = Chat.fromBytes(id, rec.state);
-          c.add(text);
+          const c = rec ? Chat.fromBytes(id, rec.state) : joined;
+          if (rec) {
+            requireActive(rec);
+            c.acceptInvite(invite, expectedId);
+          }
+          for (const member of offer.roster) {
+            if (!selected.includes(member.author)) continue;
+            try { c.accept(member.certificate); }
+            catch { skipped++; }
+          }
+          if (!rec) return blank(name || "chat", c);
           return { ...rec, state: c.toBytes() };
         },
         chatsDb,
       );
-      return joined.author;
+      return { key: joined.author, reply, skipped };
     },
 
-    /** Add only to this chat; a setup for another chat cannot create one. */
-    async add(key, text, expectedId) {
-      const own = await identity();
-      if (Identity.isVerifyingIdentity(text)) throw new Error("a verifying identity is not a chat setup");
-      const offered = Chat.join(own, text).members()[0];
-      if (!offered) throw new Error("That is your own setup.");
+    /** Check a reply before offering to accept it in this chat. */
+    async previewReply(key, code, shareServer, expectedId) {
+      const { id, c } = await writableChat(key);
+      const { bytes } = await readShare(code, shareServer);
+      if (!bytes) return null;
+      const member = c.checkMember(bytes);
+      if (member.author === c.author) throw new Error("That is your own reply.");
+      if (expectedId && member.id !== expectedId) throw new Error("the identity doesn't match");
+      return { ...viewMember(member), certificate: bytes, ownId: id.id };
+    },
+
+    /** Explicit acceptance is the only operation that adds a reply/Intro. */
+    async acceptMember(key, offer, expectedId) {
       let added = false;
-      await change(key, own.id, (rec, c) => {
+      await change(key, offer.ownId, (rec, c) => {
         requireActive(rec);
         requireAuthor(c, key);
-        if (expectedId && offered.id !== expectedId) throw new Error("That is a different identity.");
-        const count = c.members().length;
-        c.add(text);
-        added = c.members().length > count;
+        const member = c.checkMember(offer.certificate);
+        if (expectedId && member.id !== expectedId) throw new Error("the identity doesn't match");
+        added = c.accept(offer.certificate);
       });
-      return { id: offered.id, author: offered.author, added };
+      return added;
     },
 
     /** Change only local metadata, even if the original signing key is unavailable. */
@@ -311,19 +400,8 @@ export function client({ db = "ddd", fetch = globalThis.fetch } = {}) {
     remove: (key) => del(key, chatsDb),
 
     /** Send `text` (Markdown) to a chat. Throws if it wasn't sent. */
-    async send(key, text) {
-      const id = await identity();
-      const rec = await load(key);
-      requireActive(rec);
-      const c = Chat.fromBytes(id, rec.state);
-      requireAuthor(c, key);
-      const time = now();
-      const op = await run(c.server, c.send(await caps(c.server), text, time, random(24), random(24)));
-      await change(key, id.id, (rec, c) => {
-        c.recordSent(op);
-        rec.log.push({ from: null, text, time, rx: Date.now() });
-      });
-    },
+    send: (key, text) => publishMessage(key, text),
+    introduce: (key, author) => publishMessage(key, undefined, author),
 
     /**
      * Read every member of a chat and keep what is new. Bad and missing
@@ -357,14 +435,16 @@ export function client({ db = "ddd", fetch = globalThis.fetch } = {}) {
       }
       if (!ops.length && errors.length) return errors;
       const completedAt = Date.now();
-      const clean = !errors.length && ops.every(([, result]) => !result.bad);
+      let clean = !errors.length && ops.every(([, result]) => !result.bad);
       await change(key, id.id, (rec, c) => {
         if (c.server !== server) {
           errors.length = 0;
           return;
         }
         for (const [op, result] of ops) {
-          if (c.record(op)) keep(rec, result);
+          if (c.record(op)) {
+            if (!keep(rec, c, result)) clean = false;
+          }
           else if (result.bad) errors.push({ author: result.author, error: result.bad, bad: true });
         }
         if (clean && !rec.archived && c.members().length === members.length) {
@@ -378,7 +458,9 @@ export function client({ db = "ddd", fetch = globalThis.fetch } = {}) {
 
 // Keep what a recorded fetch found: bad data loudly (status), missing data
 // quietly (a status note, or a note in the log), and the messages.
-function keep(rec, f) {
+const viewMember = (m) => ({ id: m.id, author: m.author });
+
+function keep(rec, chat, f) {
   const from = f.author;
   const s = (rec.status[from] ??= {});
   if (f.bad) s.bad = f.bad;
@@ -393,5 +475,19 @@ function keep(rec, f) {
   const note = (text) => rec.log.push({ from, text, time, rx, note: true });
   if (f.restarted) note("restarted: they lost their state or began again");
   if (f.missed) note(`missed ${f.missed} message${f.missed > 1 ? "s" : ""}`);
-  f.messages.forEach((m, i) => rec.log.push({ from, text: m.text, time: m.time, rx: rx + (i + 1) / 1e3 }));
+  f.messages.forEach((m, i) => {
+    const entry = { from, time: m.time, rx: rx + (i + 1) / 1e3 };
+    const intro = m.intro;
+    if (!intro) rec.log.push({ ...entry, text: m.text });
+    else {
+      try {
+        const certificate = intro.certificate;
+        chat.checkMember(certificate);
+        rec.log.push({ ...entry, intro: { ...viewMember(intro), certificate } });
+      } catch {
+        s.bad = "An introduction conflicts with an accepted author.";
+      }
+    }
+  });
+  return !s.bad;
 }

@@ -33,13 +33,17 @@ export DDD_DIR="$(mktemp -d)"
 alias ddd='cargo run -q -p ddd-client --'
 ddd id new
 ddd chat start test
+ddd chat invite test
 ```
 
 Open the Vite URL, generate a signing key, and use **Join** with the CLI’s
-chat code. Copy the app’s code back to the CLI. Share chat codes privately.
+invite code. Check and accept the invite; copy the app’s reply code back
+to the CLI. Share codes privately. The invite and reply are short-lived
+read shares. `ddd chat invite --share-server URL test` can publish an
+invite on a different server from the chat.
 
 ```sh
-ddd chat add test '<app code>'
+ddd chat accept-reply test '<app reply code>'
 ddd chat send test 'hello from the CLI'
 ddd chat poll test
 ```

@@ -33,7 +33,9 @@ impl Http {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         Ok(Http {
-            client: reqwest::blocking::Client::builder().build()?,
+            client: reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
             base: base.trim_end_matches('/').into(),
             max_body: MAX_BODY,
         })
@@ -65,7 +67,8 @@ impl Http {
             .filter_map(|(n, v)| Some((n.as_str().into(), v.to_str().ok()?.into())))
             .collect();
         let mut body = Vec::new();
-        resp.take(self.max_body + 1).read_to_end(&mut body)?;
+        resp.take(self.max_body.saturating_add(1))
+            .read_to_end(&mut body)?;
         if body.len() as u64 > self.max_body {
             return Err(too_large());
         }

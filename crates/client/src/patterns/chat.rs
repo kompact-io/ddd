@@ -15,14 +15,12 @@
 //!
 //! A chat's local state ([`Chat::to_bytes`]) is the CBOR array
 //! `[seed, server, sent, [[cert, held], …]]`: `seed` 32 bytes, `server`
-//! text, `cert` 128 bytes; `sent` (your newest message sent) and `held`
+//! text, `cert` 192 bytes; `sent` (your newest message sent) and `held`
 //! (the member's newest held) null or a [`Last`] as `[n, time, digest]`.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::{fmt, str::FromStr};
-
-use data_encoding::BASE64URL_NOPAD;
 use ddd_core::{Digest, Ref, RefSigned, VerifyError, VerifyingKey};
 use ddd_dto::{Capabilities, Precondition, Status};
 use minicbor::bytes::ByteArray;
@@ -30,91 +28,29 @@ use minicbor::encode::{self, Write};
 use minicbor::{Decoder, Encoder, decode};
 
 use super::capability::{NONCE_LEN, ReadCap, SEAL_OVERHEAD, Seed, WriteCap};
-use super::identity::{CERT_LEN, Cert, Id};
+use super::identity::Id;
 use super::pointer::{self, Pointer};
 use super::{Error, Operation, Step};
 use crate::proto::{self, Request, Response};
 
-/// The start of a [`Setup`]'s text form.
-pub const SETUP_PREFIX: &str = "ddd:v1:chat:";
-/// Bytes in a [`Setup`] before its server: `seed ‖ cert`.
-const SETUP_LEN: usize = 32 + CERT_LEN;
+mod invite;
+pub use invite::*;
 
-/// What a new member is given: the chat's seed, the giver's certificate
-/// and the server. As text (its [`Display`](fmt::Display) and
-/// [`FromStr`]): `ddd:v1:chat:<base64url(seed ‖ cert)>:<server>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Setup {
-    /// The chat.
-    pub seed: Seed,
-    /// The giver: their identity and their author in this chat.
-    pub cert: Cert,
-    /// The server's base URL.
-    pub server: String,
+pub enum Body {
+    Text(Vec<u8>),
+    Intro(Box<ChatCert>),
 }
 
-/// Why a [`Setup`] was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SetupError {
-    /// Not a setup's text form.
-    Format,
-    /// The certificate's signature doesn't check.
-    Cert,
-    /// For another chat: another seed.
-    Seed,
-    /// For another server.
-    Server,
-}
-
-impl fmt::Display for SetupError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            SetupError::Format => "not a chat setup",
-            SetupError::Cert => "the certificate doesn't check",
-            SetupError::Seed => "a setup for another chat",
-            SetupError::Server => "a setup for another server",
-        })
-    }
-}
-
-impl core::error::Error for SetupError {}
-
-impl fmt::Display for Setup {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let bytes = [&self.seed.0[..], &self.cert.to_bytes()].concat();
-        let data = BASE64URL_NOPAD.encode(&bytes);
-        write!(f, "{SETUP_PREFIX}{data}:{}", self.server)
-    }
-}
-
-/// The text form, canonical base64url and keys only. Doesn't check the
-/// certificate.
-impl FromStr for Setup {
-    type Err = SetupError;
-
-    fn from_str(s: &str) -> Result<Setup, SetupError> {
-        let rest = s.strip_prefix(SETUP_PREFIX).ok_or(SetupError::Format)?;
-        let (data, server) = rest.split_once(':').ok_or(SetupError::Format)?;
-        let mut bytes = [0; SETUP_LEN];
-        if server.is_empty() || data.len() != BASE64URL_NOPAD.encode_len(SETUP_LEN) {
-            return Err(SetupError::Format);
-        }
-        BASE64URL_NOPAD
-            .decode_mut(data.as_bytes(), &mut bytes)
-            .map_err(|_| SetupError::Format)?;
-        let (seed, cert) = bytes.split_first_chunk::<32>().expect("160 bytes");
-        Ok(Setup {
-            seed: Seed(*seed),
-            cert: Cert::from_bytes(cert.try_into().expect("128 bytes"))
-                .ok_or(SetupError::Format)?,
-            server: server.into(),
-        })
+impl Body {
+    pub fn intro(cert: ChatCert) -> Self {
+        Self::Intro(Box::new(cert))
     }
 }
 
 /// One message. Its blob is `seed.seal(author, cbor(message))`, where
-/// `cbor(message)` is the CBOR array `[n, time, prev, text]` (null for
-/// `None`, `text` a byte string).
+/// `cbor(message)` is the CBOR array `[n, time, prev, body]` (null for
+/// `None`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     /// 0 for a member's first, then +1 each.
@@ -123,24 +59,27 @@ pub struct Message {
     pub time: u64,
     /// The member's previous message, if stored.
     pub prev: Option<Digest>,
-    /// UTF-8 Markdown, as sent: see [`Message::text`].
-    pub text: Vec<u8>,
+    pub body: Body,
 }
 
 impl Message {
-    /// `[n, time, prev, text]` in CBOR.
+    /// `[n, time, prev, body]` in CBOR.
     pub fn to_cbor(&self) -> Vec<u8> {
         let mut e = Encoder::new(Vec::new());
         (e.array(4).and_then(|e| e.u64(self.n)))
             .and_then(|e| e.u64(self.time))
             .and_then(|e| e.encode(self.prev.map(|d| ByteArray::from(d.0))))
-            .and_then(|e| e.bytes(&self.text))
+            .and_then(|e| e.array(2))
+            .and_then(|e| match &self.body {
+                Body::Text(text) => e.u8(0)?.bytes(text),
+                Body::Intro(cert) => e.u8(1)?.bytes(&cert.to_bytes()),
+            })
             .expect("writing to a Vec doesn't fail");
         e.into_writer()
     }
 
-    /// Exactly one `[n, time, prev, text]`, definite length, and nothing
-    /// after it.
+    /// Exactly one `[n, time, prev, body]`, with no trailing bytes.
+    /// An Intro's certificate still needs verification in its chat.
     pub fn from_cbor(bytes: &[u8]) -> Option<Message> {
         let mut d = Decoder::new(bytes);
         if d.array().ok()? != Some(4) {
@@ -150,7 +89,16 @@ impl Message {
             n: d.u64().ok()?,
             time: d.u64().ok()?,
             prev: (d.decode::<Option<ByteArray<32>>>().ok()?).map(|b| Digest(b.into())),
-            text: d.bytes().ok()?.to_vec(),
+            body: {
+                if d.array().ok()? != Some(2) {
+                    return None;
+                }
+                match d.u8().ok()? {
+                    0 => Body::Text(d.bytes().ok()?.to_vec()),
+                    1 => Body::intro(ChatCert::from_bytes(d.bytes().ok()?)?),
+                    _ => return None,
+                }
+            },
         };
         (d.position() == bytes.len()).then_some(m)
     }
@@ -162,12 +110,25 @@ impl Message {
 
     /// Open a blob sealed under `cap`.
     pub fn open(cap: &ReadCap, blob: &[u8]) -> Option<Message> {
-        Message::from_cbor(&cap.seed.open(&cap.key, blob)?)
+        let m = Message::from_cbor(&cap.seed.open(&cap.key, blob)?)?;
+        m.body.valid(&cap.seed).then_some(m)
     }
 
     /// The text, decoded lossily: invalid bytes become U+FFFD.
-    pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.text).into_owned()
+    pub fn text(&self) -> Option<String> {
+        match &self.body {
+            Body::Text(text) => Some(String::from_utf8_lossy(text).into_owned()),
+            Body::Intro(_) => None,
+        }
+    }
+}
+
+impl Body {
+    fn valid(&self, seed: &Seed) -> bool {
+        match self {
+            Body::Text(_) => true,
+            Body::Intro(cert) => cert.verify(&chat_id(seed)),
+        }
     }
 }
 
@@ -199,23 +160,22 @@ fn after(last: Option<Last>) -> u64 {
     last.map_or(0, |l| l.n.saturating_add(1))
 }
 
-/// A member, as their setup was scanned, and their newest message held.
+/// An accepted member and their newest message held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
     /// Who they are, and their author in this chat.
-    pub cert: Cert,
+    pub cert: ChatCert,
     /// Their newest message held, if any.
     pub held: Option<Last>,
 }
 
-/// One chat, as one member sees it. Membership is whoever's setup was
-/// scanned; nothing of it is stored on the server.
+/// One chat, as one member sees it. Membership is local.
 #[derive(Debug, Clone)]
 pub struct Chat {
     /// Writes your own ref: `Id::write_cap(seed)`.
     pub me: WriteCap,
     /// Your certificate for `me`.
-    pub cert: Cert,
+    pub cert: ChatCert,
     /// The server's base URL.
     pub server: String,
     /// Your newest message sent, if any: see [`Chat::record_sent`].
@@ -230,7 +190,7 @@ impl Chat {
     pub fn start(id: &Id, seed: Seed, server: String) -> Chat {
         let me = id.write_cap(seed);
         Chat {
-            cert: id.cert(&me.author()),
+            cert: ChatCert::new(id, &me),
             me,
             server,
             sent: None,
@@ -238,43 +198,72 @@ impl Chat {
         }
     }
 
-    /// Join the chat of a scanned `setup`, its giver the first member.
-    pub fn join(id: &Id, setup: Setup) -> Result<Chat, SetupError> {
-        let mut chat = Chat::start(id, setup.seed.clone(), setup.server.clone());
-        chat.add(setup)?;
+    /// Join, accepting only the inviter. The caller chooses the server
+    /// after applying its policy and can explicitly accept roster entries.
+    pub fn join(
+        id: &Id,
+        invite: &Invite,
+        server: String,
+        expected: Option<&VerifyingKey>,
+    ) -> Result<Chat, MembershipError> {
+        let mut chat = Chat::start(id, invite.seed.clone(), server);
+        chat.accept_inviter(invite, expected)?;
         Ok(chat)
     }
 
-    /// Your setup, to show to a new member.
-    pub fn setup(&self) -> Setup {
-        Setup {
+    /// Prepare an invite for publication via Read Sharing.
+    pub fn invite(&self, include_roster: bool) -> Invite {
+        Invite {
             seed: self.me.seed.clone(),
-            cert: self.cert,
+            inviter: self.cert,
             server: self.server.clone(),
+            roster: if include_roster {
+                self.members.iter().map(|m| m.cert).collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 
-    /// Add the giver of a scanned `setup`, after checking its certificate
-    /// and that it is for this chat on this server. Your own setup, or a
-    /// member's again, changes nothing.
-    pub fn add(&mut self, setup: Setup) -> Result<(), SetupError> {
-        if !setup.cert.verify() {
-            return Err(SetupError::Cert);
+    /// Apply an invitation to an existing chat without changing its server.
+    pub fn accept_inviter(
+        &mut self,
+        invite: &Invite,
+        expected: Option<&VerifyingKey>,
+    ) -> Result<bool, MembershipError> {
+        if invite.seed != self.me.seed {
+            return Err(MembershipError::Chat);
         }
-        if setup.seed != self.me.seed {
-            return Err(SetupError::Seed);
+        if expected.is_some_and(|id| *id != invite.inviter.id) {
+            return Err(MembershipError::Identity);
         }
-        if setup.server.trim_end_matches('/') != self.server.trim_end_matches('/') {
-            return Err(SetupError::Server);
+        self.accept(invite.inviter)
+    }
+
+    /// Verify a reply, Intro, or roster entry before offering acceptance.
+    pub fn check_member(&self, cert: &ChatCert) -> Result<bool, MembershipError> {
+        if !cert.verify(&chat_id(&self.me.seed)) {
+            return Err(MembershipError::Cert);
         }
-        let author = setup.cert.author;
-        if self.member(&author).is_none() && author != self.me.author() {
-            self.members.push(Member {
-                cert: setup.cert,
-                held: None,
-            });
+        let known = if cert.author == self.cert.author {
+            Some(&self.cert)
+        } else {
+            self.member(&cert.author).map(|m| &m.cert)
+        };
+        match known {
+            Some(known) if known.id != cert.id => Err(MembershipError::Binding),
+            Some(_) => Ok(false),
+            None => Ok(true),
         }
-        Ok(())
+    }
+
+    /// Explicitly accept a certificate. Never replace a binding.
+    pub fn accept(&mut self, cert: ChatCert) -> Result<bool, MembershipError> {
+        let new = self.check_member(&cert)?;
+        if new {
+            self.members.push(Member { cert, held: None });
+        }
+        Ok(new)
     }
 
     /// The member whose author is `author`.
@@ -301,7 +290,17 @@ impl Chat {
         now: u64,
         nonces: [[u8; NONCE_LEN]; 2],
     ) -> Result<Sending, Error> {
-        Sending::new(self.me.clone(), caps, self.sent, text.into(), now, nonces)
+        self.send_body(caps, Body::Text(text.into()), now, nonces)
+    }
+
+    pub fn send_body(
+        &self,
+        caps: Capabilities,
+        body: Body,
+        now: u64,
+        nonces: [[u8; NONCE_LEN]; 2],
+    ) -> Result<Sending, Error> {
+        Sending::new(self.me.clone(), caps, self.sent, body, now, nonces)
     }
 
     /// Record what a [`Sending`] sent as your newest message.
@@ -387,12 +386,11 @@ impl Chat {
             if d.array()? != Some(2) {
                 return Err(bad());
             }
-            let cert: ByteArray<CERT_LEN> = d.decode()?;
-            let cert = Cert::from_bytes(&cert).filter(Cert::verify);
-            chat.members.push(Member {
-                cert: cert.ok_or_else(bad)?,
-                held: last(d)?,
-            });
+            let cert = ChatCert::from_bytes(d.bytes()?).ok_or_else(bad)?;
+            if !chat.accept(cert).map_err(|_| bad())? {
+                return Err(bad());
+            }
+            chat.members.last_mut().expect("just accepted").held = last(d)?;
         }
         Ok(chat)
     }
@@ -429,7 +427,7 @@ pub struct Sending {
     caps: Capabilities,
     sent: Option<Last>,
     now: u64,
-    text: Vec<u8>,
+    body: Body,
     nonces: [[u8; NONCE_LEN]; 2],
     tries: u8,
     state: SendState,
@@ -445,7 +443,7 @@ enum SendState {
 }
 
 impl Sending {
-    /// Send `text` with `cap` at `now`, after `sent`, your newest message
+    /// Send `body` with `cap` at `now`, after `sent`, your newest message
     /// sent; `nonces` seal the message and the pointer (on a retry, each
     /// with the try's number XORed into its last byte). Refused if the
     /// message might not fit in one blob.
@@ -453,15 +451,18 @@ impl Sending {
         cap: WriteCap,
         caps: Capabilities,
         sent: Option<Last>,
-        text: Vec<u8>,
+        body: Body,
         now: u64,
         nonces: [[u8; NONCE_LEN]; 2],
     ) -> Result<Sending, Error> {
+        if !body.valid(&cap.seed) {
+            return Err(Error::Open);
+        }
         let largest = Message {
             n: u64::MAX,
             time: now,
             prev: Some(Digest([0; 32])),
-            text,
+            body,
         };
         if (largest.to_cbor().len() + SEAL_OVERHEAD) as u64 > caps.max_blob_size {
             return Err(Error::TooLarge);
@@ -471,7 +472,7 @@ impl Sending {
             caps,
             sent,
             now,
-            text: largest.text,
+            body: largest.body,
             nonces,
             tries: 0,
             state: SendState::GetRef,
@@ -485,7 +486,7 @@ impl Sending {
             n,
             time: self.now,
             prev,
-            text: self.text.clone(),
+            body: self.body.clone(),
         };
         let [blob_nonce, ptr_nonce] = self.nonces.map(|mut nonce| {
             nonce[NONCE_LEN - 1] ^= self.tries;
@@ -742,37 +743,44 @@ mod tests {
     const SERVER: &str = "https://ddd.example";
 
     #[test]
-    fn setup_text() {
-        let chat = Chat::start(&id(1), Seed([2; 32]), SERVER.into());
-        let s = chat.setup();
-        let text = s.to_string();
-        assert!(text.starts_with(SETUP_PREFIX));
-        assert_eq!(text.len(), SETUP_PREFIX.len() + 214 + 1 + SERVER.len());
-        assert_eq!(text.parse(), Ok(s.clone()));
-        // A server with colons in it.
-        let odd = Setup {
-            server: "http://[::1]:8080/x".into(),
-            ..s
-        };
-        assert_eq!(odd.to_string().parse(), Ok(odd.clone()));
+    fn invite_and_certificates() {
+        let mut alice = Chat::start(&id(1), Seed([2; 32]), SERVER.into());
+        let bob = Chat::start(&id(3), Seed([2; 32]), SERVER.into());
+        alice.accept(bob.cert).unwrap();
+        for with_roster in [false, true] {
+            let invite = alice.invite(with_roster);
+            let checked = Invite::from_cbor(&invite.to_cbor()).unwrap();
+            assert_eq!(checked.invite, invite);
+            assert_eq!(checked.bad_roster, 0);
+            assert_eq!(invite.roster.len(), usize::from(with_roster));
+            let carol = Chat::join(&id(4), &invite, SERVER.into(), Some(&alice.cert.id)).unwrap();
+            assert_eq!(carol.members.len(), 1);
+            assert!(carol.member(&bob.cert.author).is_none());
+        }
 
-        let data = &text[SETUP_PREFIX.len()..][..214];
-        let bad = [
-            String::new(),
-            text.replacen("ddd:v1:", "ddd:v2:", 1),
-            text[..text.len() - SERVER.len()].into(),
-            [
-                &text[..SETUP_PREFIX.len() + 214],
-                &text[SETUP_PREFIX.len() + 215..],
-            ]
-            .concat(),
-            text.replacen(data, &data[1..], 1),
-            text.replacen(data, &[data, "A"].concat(), 1),
-            // Not canonical: stray trailing bits.
-            text.replacen(data, &[&data[..213], "B"].concat(), 1),
-        ];
-        for b in bad {
-            assert_eq!(b.parse::<Setup>(), Err(SetupError::Format), "{b}");
+        let other = Chat::start(&id(3), Seed([3; 32]), SERVER.into());
+        let mut bad_signature = bob.cert.to_bytes();
+        bad_signature[CERT_LEN - 1] ^= 1;
+        let bad_signature = ChatCert::from_bytes(&bad_signature).unwrap();
+        let mut invite = alice.invite(true);
+        invite.roster.extend([other.cert, bad_signature]);
+        let checked = Invite::from_cbor(&invite.to_cbor()).unwrap();
+        assert_eq!(checked.bad_roster, 2);
+        assert_eq!(checked.invite.roster, [bob.cert]);
+        invite.inviter = bad_signature;
+        assert_eq!(
+            Invite::from_cbor(&invite.to_cbor()).unwrap_err(),
+            MembershipError::Cert
+        );
+
+        for key in [0, 32] {
+            let mut bytes = bob.cert.to_bytes();
+            let mut noncanonical = [0xff; 32];
+            (noncanonical[0], noncanonical[31]) = (0xf0, 0x7f);
+            bytes[key..key + 32].copy_from_slice(&noncanonical);
+            assert!(ChatCert::from_bytes(&bytes).is_none());
+            bytes[key..key + 32].fill(0);
+            assert!(ChatCert::from_bytes(&bytes).is_none());
         }
     }
 
@@ -780,12 +788,12 @@ mod tests {
     fn members() {
         let (alice, bob, carol) = (id(1), id(2), id(3));
         let mut a = Chat::start(&alice, Seed([9; 32]), SERVER.into());
-        let mut b = Chat::join(&bob, a.setup()).unwrap();
+        let mut b = Chat::join(&bob, &a.invite(false), SERVER.into(), None).unwrap();
         assert_eq!(b.members[0].cert, a.cert);
-        a.add(b.setup()).unwrap();
-        // Own setup and a member's again: no change.
-        a.add(a.setup()).unwrap();
-        a.add(b.setup()).unwrap();
+        assert!(a.accept(b.cert).unwrap());
+        // Own certificate and a member's again: no change.
+        assert!(!a.accept(a.cert).unwrap());
+        assert!(!a.accept(b.cert).unwrap());
         assert_eq!(a.members.len(), 1);
         // Each reads the other's ref with the cap the other writes.
         assert_eq!(a.read_cap(&b.me.author()), ReadCap::from(&b.me));
@@ -793,12 +801,20 @@ mod tests {
         assert!(a.fetch(&a.me.author(), caps(), 0, 1).is_none());
 
         let other_chat = Chat::start(&carol, Seed([8; 32]), SERVER.into());
-        assert_eq!(a.add(other_chat.setup()), Err(SetupError::Seed));
+        assert_eq!(a.accept(other_chat.cert), Err(MembershipError::Cert));
         let c = Chat::start(&carol, Seed([9; 32]), "https://other.example".into());
-        assert_eq!(a.add(c.setup()), Err(SetupError::Server));
-        let mut forged = Chat::start(&carol, Seed([9; 32]), SERVER.into()).setup();
-        forged.cert.id = alice.key.verifying_key();
-        assert_eq!(b.add(forged), Err(SetupError::Cert));
+        assert!(
+            b.accept_inviter(&c.invite(false), Some(&c.cert.id))
+                .unwrap()
+        );
+        assert_eq!(b.server, SERVER);
+        assert_eq!(
+            b.accept_inviter(&c.invite(false), Some(&a.cert.id)),
+            Err(MembershipError::Identity)
+        );
+        let conflicting = ChatCert::new(&carol, &a.me);
+        assert_eq!(b.accept(conflicting), Err(MembershipError::Binding));
+        assert_eq!(b.member(&a.cert.author).unwrap().cert, a.cert);
         assert_eq!(a.members.len(), 1);
     }
 
@@ -815,7 +831,7 @@ mod tests {
         ];
         assert_eq!(a.to_bytes(), empty.concat());
         for k in [2, 3] {
-            a.add(Chat::start(&id(k), Seed([9; 32]), SERVER.into()).setup())
+            a.accept(Chat::start(&id(k), Seed([9; 32]), SERVER.into()).cert)
                 .unwrap();
         }
         let last = |n| Last {
@@ -850,10 +866,10 @@ mod tests {
             n: 3,
             time: 1_800_000_000,
             prev: Some(Digest([5; 32])),
-            text: b"caf\xc3".to_vec(),
+            body: Body::Text(b"caf\xc3".to_vec()),
         };
         assert_eq!(Message::from_cbor(&m.to_cbor()), Some(m.clone()));
-        assert_eq!(m.text(), "caf\u{fffd}");
+        assert_eq!(m.text().as_deref(), Some("caf\u{fffd}"));
         let first = Message { prev: None, ..m };
         assert_eq!(first.to_cbor()[..4], [0x84, 0x03, 0x1a, 0x6b]);
         assert_eq!(Message::from_cbor(&first.to_cbor()), Some(first.clone()));
@@ -880,8 +896,8 @@ mod tests {
     #[test]
     fn too_large() {
         let a = Chat::start(&id(1), Seed([9; 32]), SERVER.into());
-        // 40 sealing, 1 array, 9 n, 5 time, 34 prev, 2 text head.
-        let fits = "x".repeat(200 - 40 - 1 - 9 - 5 - 34 - 2);
+        // 40 sealing, 1 array, 9 n, 5 time, 34 prev, 2 body tag, 2 text head.
+        let fits = "x".repeat(200 - 40 - 1 - 9 - 5 - 34 - 2 - 2);
         assert!(a.send(caps(), &fits, 1_800_000_000, [[0; 24]; 2]).is_ok());
         let over = [&fits, "x"].concat();
         let e = a.send(caps(), &over, 1_800_000_000, [[0; 24]; 2]).err();

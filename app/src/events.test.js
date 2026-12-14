@@ -17,9 +17,9 @@ test("Events export follows storage order, even if the clock moves backwards", (
 
 test("Events export discards malformed records and never copies extra fields", () => {
   const time = 1760000000000;
-  const secret = "ddd:v1:chat:secret";
+  const secret = "ddd:v1:read:secret";
   expect(eventsJsonl([
-    { time, code: "joined", message: "private", setup: secret, server: "https://example.test", key: "private", error: "raw error" },
+    { time, code: "joined", message: "private", share: secret, server: "https://example.test", key: "private", error: "raw error" },
     { time, code: secret },
     { time, code: "toString" },
     { time, code: ["joined"] },

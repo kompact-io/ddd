@@ -31,15 +31,15 @@ function read(text) {
       @result="(text) => active && scanning && read(text)"
       @error="() => { if (active && scanning) { scanning = false; $emit('camera'); } }"
     />
-    <label for="setup-code">Or paste a member’s code</label>
+    <label for="read-code">Or paste a member’s code</label>
     <textarea
-      id="setup-code" v-model="pasted" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off"
-      placeholder="ddd:v1:chat:…" :disabled="busy" :aria-invalid="!!error"
-      :aria-describedby="[title && 'setup-hint', error && 'setup-error'].filter(Boolean).join(' ') || undefined"
+      id="read-code" v-model="pasted" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off"
+      placeholder="ddd:v1:read:…" :disabled="busy" :aria-invalid="!!error"
+      :aria-describedby="[title && 'code-hint', error && 'code-error'].filter(Boolean).join(' ') || undefined"
       @input="$emit('clear')"
     ></textarea>
-    <small v-if="title" id="setup-hint">Use their code for this chat. A verifying ID alone can’t add them.</small>
-    <span v-if="error" id="setup-error" class="input-error" role="alert">{{ error }}</span>
+    <small v-if="title" id="code-hint">Use their reply code for this chat. A verifying ID alone can’t add them.</small>
+    <span v-if="error" id="code-error" class="input-error" role="alert">{{ error }}</span>
     <IconButton v-if="!title" type="submit" class="primary" icon="join"
       :label="busy ? 'Checking…' : action" :aria-busy="busy" :disabled="!pasted.trim() || busy" />
   </form>

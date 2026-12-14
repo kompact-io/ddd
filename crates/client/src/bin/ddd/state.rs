@@ -12,6 +12,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use ddd_client::patterns::capability::Seed;
 use ddd_client::patterns::chat::Chat;
 use ddd_client::patterns::identity::Id;
 use ddd_core::SigningKey;
@@ -39,6 +40,28 @@ impl Dir {
 
     pub fn chat_path(&self, name: &str) -> PathBuf {
         self.chats().join(format!("{name}.chat"))
+    }
+
+    /// A seed identifies the same chat regardless of its routing URL.
+    pub fn name_for_seed(&self, id: &Id, seed: &Seed) -> Result<Option<String>> {
+        let entries = match fs::read_dir(self.chats()) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("chat") {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            if self.chat(id, name).is_ok_and(|chat| chat.me.seed == *seed) {
+                return Ok(Some(name.into()));
+            }
+        }
+        Ok(None)
     }
 
     /// The chat `name`, as `id` sees it.

@@ -7,12 +7,15 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use ddd_client::patterns::chat::{Chat, Sending, Setup};
+use ddd_client::patterns::capability::{Seed, WriteCap};
+use ddd_client::patterns::chat::{Body, Chat, Sending};
 use ddd_client::patterns::identity::Id;
+use ddd_client::patterns::read_sharing::{Link, Publish};
 use ddd_core::encoding::{b64url_decode_32, b64url_encode};
 use ddd_core::{PAYLOAD_LEN, RefSigned, SigningKey};
 use ddd_dto::Capabilities;
 
+use super::patterns::nonce;
 use super::{LIFE, Server, caps, key};
 
 /// The `ddd` binary: `$DDD_BIN`, or else in the closest directory above
@@ -103,6 +106,26 @@ impl Cli {
         std::fs::write(&path, bytes).unwrap();
         path.to_str().unwrap().into()
     }
+
+    fn chat(&self, name: &str) -> Chat {
+        let key = std::fs::read_to_string(self.dir.join("id")).unwrap();
+        let id = Id {
+            key: SigningKey::from_bytes(&b64url_decode_32(key.trim()).unwrap()),
+        };
+        let bytes = std::fs::read(self.dir.join(format!("chats/{name}.chat"))).unwrap();
+        Chat::from_bytes(&id, &bytes).unwrap()
+    }
+}
+
+fn reply_code(s: &Server, bytes: &[u8], k: u8) -> String {
+    let write = WriteCap {
+        key: key(k),
+        seed: Seed([k + 1; 32]),
+    };
+    s.http
+        .run(Publish::new(write, caps(), bytes, s.now(), [nonce(), nonce()]).unwrap())
+        .unwrap()
+        .to_base64()
 }
 
 impl Drop for Cli {
@@ -126,17 +149,42 @@ fn cli_chat() {
     assert_eq!(alice.run(&["id", "show"]).trim(), alice_id);
     assert!(alice.fail(&["id", "new"]).contains("exists"));
 
-    let alice_setup = alice.run(&["chat", "start", "talk"]);
-    assert!(alice_setup.starts_with("ddd:v1:chat:"));
-    assert!(alice_setup.trim().ends_with(&format!(":{}", s.base)));
-    assert_eq!(alice.run(&["chat", "setup", "talk"]), alice_setup);
+    alice.run(&["chat", "start", "talk"]);
+    let alice_link = alice.run(&["chat", "invite", "talk"]);
+    assert!(alice_link.starts_with("ddd:v1:read:"));
+    let link: Link = alice_link.trim().parse().unwrap();
+    assert_eq!(link.server(), Some(s.base.as_str()));
     assert_eq!(alice.run(&["chat", "members", "talk"]), "");
-    let (bob_setup, err) = bob.run2(&["chat", "join", "talk", alice_setup.trim()]);
+    assert!(
+        bob.fail(&[
+            "chat",
+            "join",
+            "talk",
+            alice_link.trim(),
+            "--expect-id",
+            &bob_id
+        ])
+        .contains("identity")
+    );
+    let (bob_reply, err) = bob.run2(&[
+        "chat",
+        "join",
+        "talk",
+        &link.cap.to_base64(),
+        "--expect-id",
+        &alice_id,
+    ]);
     assert!(err.contains("in no other chat"), "{err}");
-    assert_eq!(bob.run(&["chat", "setup", "talk"]), bob_setup);
-    alice.run(&["chat", "add", "talk", bob_setup.trim()]);
-    // Bob has Alice already, from her setup.
-    bob.run(&["chat", "add", "talk", alice_setup.trim()]);
+    assert_eq!(alice.run(&["chat", "members", "talk"]), "");
+    alice.run(&["chat", "accept-reply", "talk", bob_reply.trim()]);
+    bob.run(&["chat", "join", "talk", alice_link.trim()]);
+    assert!(
+        bob.fail(&["chat", "join", "duplicate", alice_link.trim()])
+            .contains("already saved")
+    );
+    let fresh_reply = bob.run(&["chat", "reply", "talk"]);
+    assert_ne!(fresh_reply, bob_reply);
+    alice.run(&["chat", "accept-reply", "talk", fresh_reply.trim()]);
     assert_eq!(
         alice.run(&["chat", "members", "talk"]),
         format!("{bob_id}\n")
@@ -145,27 +193,33 @@ fn cli_chat() {
         bob.run(&["chat", "members", "talk"]),
         format!("{alice_id}\n")
     );
-    // Another chat's setup, a forged one, and a name that isn't a plain
+    // Another chat's reply, a forged one, and a name that isn't a plain
     // file name are refused.
-    let other = alice.run(&["chat", "start", "other"]);
+    alice.run(&["chat", "start", "other"]);
+    let other = alice.run(&["chat", "invite", "other"]);
     assert!(
-        bob.fail(&["chat", "add", "talk", other.trim()])
+        bob.fail(&["chat", "join", "talk", other.trim()])
             .contains("another chat")
     );
-    let mut forged: Setup = bob_setup.trim().parse().unwrap();
-    forged.cert.id = key(9).verifying_key();
-    let forged = forged.to_string();
+    let mut forged = bob.chat("talk").cert.to_bytes();
+    forged[191] ^= 1;
+    let forged = reply_code(&s, &forged, 55);
     assert!(
         alice
-            .fail(&["chat", "add", "talk", &forged])
+            .fail(&["chat", "accept-reply", "talk", &forged])
             .contains("certificate")
     );
     alice.fail(&["chat", "start", "../talk"]);
-    alice.fail(&["chat", "add", "talk", "ddd:v1:chat:x:y"]);
+    alice.fail(&["chat", "accept-reply", "talk", "ddd:v1:read:x"]);
     // In a second chat, each is known from the first.
     let (bob_other, err) = bob.run2(&["chat", "join", "other", other.trim()]);
     assert!(err.contains(&format!("{alice_id}: also in talk")), "{err}");
-    let (_, err) = alice.run2(&["chat", "add", "other", bob_other.trim()]);
+    assert!(
+        alice
+            .fail(&["chat", "accept-reply", "talk", bob_other.trim()])
+            .contains("certificate")
+    );
+    let (_, err) = alice.run2(&["chat", "accept-reply", "other", bob_other.trim()]);
     assert!(err.contains(&format!("{bob_id}: also in talk")), "{err}");
 
     let poll = ["chat", "poll", "talk", "--once"];
@@ -203,15 +257,17 @@ fn cli_chat_poll_failure() {
     let (alice, dave) = (Cli::new(&s, "alice2"), Cli::new(&s, "dave"));
     let alice_id = alice.run(&["id", "new"]).trim().to_string();
     dave.run(&["id", "new"]);
-    let dave_setup = dave.run(&["chat", "start", "talk"]);
-    let alice_setup = alice.run(&["chat", "join", "talk", dave_setup.trim()]);
-    dave.run(&["chat", "add", "talk", alice_setup.trim()]);
+    dave.run(&["chat", "start", "talk"]);
+    let dave_invite = dave.run(&["chat", "invite", "talk"]);
+    let alice_reply = alice.run(&["chat", "join", "talk", dave_invite.trim()]);
+    dave.run(&["chat", "accept-reply", "talk", alice_reply.trim()]);
 
     // Mallory joins too, but her ref in the chat isn't a feed.
     let mallory = Id { key: key(9) };
-    let seed = dave_setup.trim().parse::<Setup>().unwrap().seed;
+    let seed = dave.chat("talk").me.seed;
     let chat = Chat::start(&mallory, seed, s.base.clone());
-    dave.run(&["chat", "add", "talk", &chat.setup().to_string()]);
+    let reply = reply_code(&s, &chat.cert.to_bytes(), 56);
+    dave.run(&["chat", "accept-reply", "talk", &reply]);
     let r = RefSigned {
         seq: 0,
         expire_at: system_now() + 100,
@@ -245,8 +301,9 @@ fn cli_chat_missed_and_restarted() {
     let (alice, bob) = (Cli::new(&s, "alice3"), Cli::new(&s, "bob3"));
     let alice_id = alice.run(&["id", "new"]).trim().to_string();
     bob.run(&["id", "new"]);
-    let alice_setup = alice.run(&["chat", "start", "talk"]);
-    bob.run(&["chat", "join", "talk", alice_setup.trim()]);
+    alice.run(&["chat", "start", "talk"]);
+    let alice_invite = alice.run(&["chat", "invite", "talk"]);
+    bob.run(&["chat", "join", "talk", alice_invite.trim()]);
     for m in ["one", "two", "three"] {
         alice.run(&["chat", "send", "talk", m]);
     }
@@ -272,7 +329,7 @@ fn cli_chat_missed_and_restarted() {
     let id = Id {
         key: SigningKey::from_bytes(&b64url_decode_32(key.trim()).unwrap()),
     };
-    let seed = alice_setup.trim().parse::<Setup>().unwrap().seed;
+    let seed = alice.chat("talk").me.seed;
     let short = Capabilities {
         max_ref_lifetime: 100,
         ..caps()
@@ -282,7 +339,7 @@ fn cli_chat_missed_and_restarted() {
         id.write_cap(seed),
         short,
         None,
-        b"again".into(),
+        Body::Text(b"again".into()),
         now,
         nonces,
     );

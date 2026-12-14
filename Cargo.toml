@@ -27,6 +27,7 @@ ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zero
 sha2 = { version = "0.11.3", default-features = false }
 # base64url (digests and authors in paths).
 data-encoding = { version = "2.11.1", default-features = false, features = ["alloc"] }
+fluent-uri = { version = "0.4.1", default-features = false, features = ["alloc", "net"] }
 # ddd-client patterns: sealing (`capability`) and feed entries in CBOR
 # (`feed`). `zeroize` wipes the cipher's key.
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }

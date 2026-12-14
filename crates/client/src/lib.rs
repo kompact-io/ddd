@@ -7,7 +7,7 @@
 //!   parsing.
 //! - [`patterns`]: the patterns (`docs/pattern-*.md`), each behind a
 //!   feature of its name: `capability`, `pointer`, `feed`, `identity`,
-//!   `chat`. Sans-IO too.
+//!   `read-sharing`, `chat`. Sans-IO too.
 //! - [`http`] (feature `cli`, on by default): a blocking `reqwest`
 //!   transport, which also runs pattern operations. The feature also
 //!   builds the `ddd` binary, a command-line client (`src/bin/ddd`).

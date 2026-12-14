@@ -16,7 +16,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use ddd_client::http::{Http, MAX_BODY};
 use ddd_client::patterns::Operation;
-use ddd_client::patterns::chat::Setup;
+use ddd_client::patterns::read_sharing::{Link, valid_server};
 use ddd_client::proto;
 use ddd_core::encoding::b64url_encode;
 use ddd_dto::Capabilities;
@@ -29,9 +29,9 @@ struct Cli {
     /// Directory for the identity and chats [default: ~/.ddd].
     #[arg(long, env = "DDD_DIR")]
     dir: Option<PathBuf>,
-    /// Server base URL for new chats (a chat keeps its own).
-    #[arg(long, env = "DDD_SERVER", default_value = "http://127.0.0.1:8080")]
-    server: String,
+    /// Server for new chats and default share routing.
+    #[arg(long, env = "DDD_SERVER")]
+    server: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -94,27 +94,67 @@ struct Polling {
 
 #[derive(Subcommand)]
 enum ChatCmd {
-    /// Start a chat on `--server`; prints your setup, to show a new member.
+    /// Start a local chat (defaults to http://127.0.0.1:8080).
     Start {
         #[arg(value_parser = name)]
         name: String,
     },
-    /// Join a chat from a member's setup; prints yours, to show them back.
+    /// Publish a new invitation and print its read share code.
+    Invite {
+        #[arg(value_parser = name)]
+        name: String,
+        #[arg(long)]
+        share_server: Option<String>,
+        /// Disclose the accepted roster alongside your certificate.
+        #[arg(long)]
+        roster: bool,
+    },
+    /// Publish a fresh reply share for a chat you have already joined.
+    Reply {
+        #[arg(value_parser = name)]
+        name: String,
+        #[arg(long)]
+        share_server: Option<String>,
+    },
+    /// Fetch an invite, accept the inviter, and print your reply share code.
     Join {
         #[arg(value_parser = name)]
         name: String,
-        setup: Setup,
+        code: Link,
+        /// Fallback when the code does not specify a share server.
+        #[arg(long)]
+        share_server: Option<String>,
+        /// Verify that the inviter matches this known verifying identity.
+        #[arg(long)]
+        expect_id: Option<String>,
+        /// Accept all valid optional roster entries.
+        #[arg(long)]
+        accept_roster: bool,
+        /// Accept an optional roster entry by verifying identity (repeatable).
+        #[arg(long)]
+        roster_id: Vec<String>,
     },
-    /// Add a member from their setup.
-    Add {
+    /// Fetch and explicitly accept a certificate reply.
+    AcceptReply {
         #[arg(value_parser = name)]
         name: String,
-        setup: Setup,
+        code: Link,
+        #[arg(long)]
+        share_server: Option<String>,
+        #[arg(long)]
+        expect_id: Option<String>,
     },
-    /// Print your setup.
-    Setup {
+    /// Accept the certificate printed for an introduction during a poll.
+    AcceptIntro {
         #[arg(value_parser = name)]
         name: String,
+        certificate: String,
+    },
+    /// Introduce a member you already accepted, by chat author.
+    Intro {
+        #[arg(value_parser = name)]
+        name: String,
+        author: String,
     },
     /// Print the members' ids.
     Members {
@@ -142,7 +182,7 @@ enum ChatCmd {
 
 pub struct Ctx {
     dir: Dir,
-    server: String,
+    server: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -191,6 +231,9 @@ impl Polling {
 
 /// A transport to `server`, and its capabilities.
 fn connect(server: &str) -> Result<(Http, Capabilities)> {
+    if !valid_server(server) {
+        bail!("use an HTTP(S) base URL without credentials, query or fragment");
+    }
     let mut http = Http::new(server)?;
     let resp = http.send(proto::caps()).map_err(|e| anyhow!(e))?;
     let caps = proto::read_caps(&resp).with_context(|| format!("{server}: capabilities"))?;

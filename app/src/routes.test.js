@@ -3,7 +3,7 @@ import { availableRoute, routeFromHash, routeHash } from "./routes.js";
 
 const key = "k".repeat(43);
 const contactId = "c".repeat(43);
-const chat = { key, setup: true, members: [{ id: contactId }] };
+const chat = { key, writable: true, members: [{ id: contactId }] };
 
 describe("hash routes", () => {
   it.each([
@@ -60,7 +60,7 @@ describe("hash routes", () => {
   it("keeps Chat Settings open without an unavailable invite", () => {
     const route = { view: "chat-settings", key, invite: "add" };
     expect(availableRoute(route, [chat], [])).toEqual(route);
-    for (const unavailable of [{ ...chat, archived: true }, { ...chat, setup: false }]) {
+    for (const unavailable of [{ ...chat, archived: true }, { ...chat, writable: false }]) {
       expect(availableRoute(route, [unavailable], [])).toEqual({ view: "chat-settings", key });
     }
   });

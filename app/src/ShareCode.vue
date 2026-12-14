@@ -65,6 +65,6 @@ async function copy() {
     <img v-if="qr" class="qr" :src="qr" :alt="`${label} QR code`" />
     <p v-else-if="visible" class="input-error">This code won’t fit in a QR. Use Copy or Text.</p>
     <p v-if="textVisible && copyFailed" class="muted" role="status">The browser couldn’t copy automatically. Copy the selected text instead.</p>
-    <pre v-if="textVisible" ref="codeText" class="setup-code" tabindex="0" :aria-label="label" @focus="selectCode"><code>{{ value }}</code></pre>
+    <pre v-if="textVisible" ref="codeText" class="share-code" tabindex="0" :aria-label="label" @focus="selectCode"><code>{{ value }}</code></pre>
   </div>
 </template>

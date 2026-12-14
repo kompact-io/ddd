@@ -38,7 +38,7 @@ place. A server answers every `reject` vector with `400`.
 
 `ddd-v1-patterns.json` does the same for the patterns
 (`docs/pattern-capability.md`, `pattern-pointer.md`, `pattern-feed.md`,
-`pattern-identity.md`, `pattern-chat.md`).
+`pattern-identity.md`, `pattern-read-sharing.md`, `pattern-chat.md`).
 Regenerate it with
 
 ```sh
@@ -60,7 +60,8 @@ Every `seal`, `pointer`, `entry` and `message` vector has its cap: `signing_key`
 | `pointer` | `target`, `nonce`, `payload`, `seq`, `expire_at`, `ref` | `payload` (72 bytes) is `target` sealed as above; `ref` is that payload signed at `seq` and `expire_at` |
 | `entry` | `comment`, `prev`, `more`, `content`, `cbor`, `nonce`, `blob`, `digest` | `cbor` is the CBOR array `[prev, more, content]` (null for `None`, byte strings); `blob` is `cbor` sealed as above; `digest = SHA-256(blob)` |
 | `entry_reject` | `comment`, `cbor` | `cbor` isn't an entry |
-| `message` | `comment`, `n`, `time`, `prev`, `text`, `cbor`, `nonce`, `blob`, `digest` | a chat `Message` (`docs/pattern-chat.md`): `cbor` is the CBOR array `[n, time, prev, text]` (unsigned integers, null for `None`, byte strings); `blob` is `cbor` sealed as above; `digest = SHA-256(blob)`. The cap is the first `identity` vector's author (`signing_key` is its `author_signing_key`) |
+| `read_share` | `raw`, `cap_b64`, `uri`, `plaintext`, `nonce`, `pointer_nonce`, `blob`, `ref`, `now`, `expire_at` | `raw = author ‖ seed`, and the cap encodes in bare and URI forms. `blob` seals `plaintext`; the ref at seq 0 seals its digest in the pointer and uses the same expiry as the blob |
+| `message` | `comment`, `n`, `time`, `prev`, `body`, `cbor`, `nonce`, `blob`, `digest` | a chat `Message` (`docs/pattern-chat.md`): `cbor` is `[n, time, prev, body]`; a body is `[0, text bytes]` or `[1, chat certificate bytes]`. `blob` seals `cbor`; `digest = SHA-256(blob)`. The cap is the first `identity` vector's author |
 
 The identity vectors have no cap fields of their own:
 
@@ -68,4 +69,4 @@ The identity vectors have no cap fields of their own:
 | --- | --- | --- |
 | `identity` | `id_signing_key`, `id`, `seed`, `author_signing_key`, `author`, `cert_signed`, `sig`, `cert` | `id` is the Ed25519 key of `id_signing_key` (RFC 8032 TEST 1 or 2); `author_signing_key = H("ddd/v1/author", id_signing_key, seed)`, and `author` its key; `cert_signed = "ddd/v1/cert" ‖ author`; `sig` signs `cert_signed` under `id_signing_key`; `cert = id ‖ author ‖ sig` (128 bytes) |
 | `cert_reject` | `comment`, `cert` | `cert` (`id ‖ author ‖ sig`) doesn't verify |
-| `setup` | `seed`, `cert`, `server`, `text` | a chat's `Setup` (`docs/pattern-chat.md`): `cert` verifies; `text = "ddd:v1:chat:" ‖ base64url-nopad(seed ‖ cert) ‖ ":" ‖ server`, and parses back to `seed`, `cert` and `server` |
+| `invite` | `id_signing_key`, `seed`, `chat_id`, `cert`, `id_signed`, `author_signed`, `server`, `roster`, `cbor` | `chat_id = H("ddd/v1/chat/id", seed)`; `cert = id ‖ author ‖ id_sig ‖ author_sig` (192 bytes). `id_signed` and `author_signed` are the two signature inputs from `pattern-chat.md`. `cbor` is `[seed, server, cert, roster]`; the roster is empty or contains optional chat certificates |
