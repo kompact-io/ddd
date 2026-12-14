@@ -60,6 +60,8 @@
         # Host dependencies for the whole workspace, built once.
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
+        gitRef = self.dirtyRev or self.rev or "unknown";
+
         # Cross builds: one crate for one target, with its own dependency cache.
         crossArgs =
           {
@@ -83,7 +85,7 @@
           );
 
         package =
-          name:
+          name: extraArgs:
           craneLib.buildPackage (
             commonArgs
             // {
@@ -92,11 +94,12 @@
               cargoExtraArgs = "--locked -p ${name}";
               doCheck = false; # tests run once, in checks.nextest
             }
+            // extraArgs
           );
 
-        ddd-server = package "ddd-server";
+        ddd-server = package "ddd-server" { DDD_GIT_REF = gitRef; };
         # The `ddd` command-line client.
-        ddd-client = package "ddd-client";
+        ddd-client = package "ddd-client" { };
 
         # wasm-bindgen-cli must match the wasm-bindgen crate exactly: take the
         # version from Cargo.lock and pick the matching nixpkgs attribute.
@@ -172,7 +175,7 @@
           ];
           env = {
             DDD_WASM = ddd-wasm;
-            DDD_GIT_REF = self.dirtyRev or self.rev or "unknown";
+            DDD_GIT_REF = gitRef;
           };
           buildPhase = "pnpm build";
           doCheck = true;
@@ -237,6 +240,17 @@
 
         checks = {
           inherit ddd-server ddd-client site;
+
+          ddd-server-version = pkgs.runCommand "ddd-server-version" { } ''
+            actual=$(${ddd-server}/bin/ddd-server --version)
+            expected=${lib.escapeShellArg "ddd-server ${commonArgs.version} (${gitRef})"}
+            if [ "$actual" != "$expected" ]; then
+              echo "Expected: $expected"
+              echo "Actual:   $actual"
+              exit 1
+            fi
+            touch $out
+          '';
 
           clippy = craneLib.cargoClippy (
             commonArgs

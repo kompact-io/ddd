@@ -2,14 +2,17 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use clap::{CommandFactory, Parser};
 use ddd_dto::caps::{Capabilities, DEFAULT_MAX_BLOB_SIZE, DEFAULT_MAX_LIFETIME};
-use ddd_server::{App, system_clock};
+use ddd_server::{App, REVISION, VERSION, system_clock};
+
+static BUILD_VERSION: LazyLock<String> = LazyLock::new(|| format!("{VERSION} ({REVISION})"));
 
 /// DDD HTTP service. Every flag can also be set from the environment.
 #[derive(Parser)]
-#[command(version)]
+#[command(version = BUILD_VERSION.as_str())]
 struct Config {
     /// Address to listen on.
     #[arg(long, env = "DDD_LISTEN", default_value = "127.0.0.1:8080")]
@@ -53,7 +56,7 @@ async fn main() {
     tokio::spawn(app.clone().sweeper(config.sweep_interval));
     eprintln!(
         "ddd-server {} on http://{}{}",
-        env!("CARGO_PKG_VERSION"),
+        BUILD_VERSION.as_str(),
         config.listen,
         ddd_dto::route::BASE
     );
