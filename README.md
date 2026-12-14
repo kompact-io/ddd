@@ -64,7 +64,8 @@ Inside the shell, the usual `cargo build`, `cargo test` and `cargo nextest run` 
 ## Ad-hoc deployment
 
 Needs: a systemd host with Nix (NixOS here), on the same system as the
-build machine; an SSH login there that can `nix copy` and `sudo`.
+build machine; an SSH login there as root, or as a Nix
+`trusted-users` member with `sudo`.
 
 **1. Set up the host (once):** an HTTPS proxy to the server, e.g. in its
 NixOS configuration:
@@ -87,7 +88,7 @@ ssh "$host" sudo touch /etc/ddd-server.toml
 
 ```sh
 bundle=$(nix build .#adhoc-deploy --no-link --print-out-paths)
-nix copy --to "ssh-ng://$host" "$bundle"
+nix copy --no-check-sigs --to "ssh-ng://$host" "$bundle"
 ssh "$host" sudo "$bundle/bin/activate"
 ```
 
