@@ -7,8 +7,9 @@ what to do next, open questions and follow-ups are in `backlog.md`.
 
 - **Chat only** for now. Files later via ERIS, no home-made file pattern.
   Feed is parked.
-- **Chat is flat** (`docs/pattern-chat.md`): `[n, time, prev, text]`
-  behind a pointer, no splitting.
+- **Chat is flat** (`docs/pattern-chat.md`): `[n, time, prev, body]`
+  behind a pointer, no splitting. Invite and reply links use Read
+  Sharing (Linking); accepting a chat certificate is a local choice.
 - **Integrity, never service** (`docs/protocol.md` "Integrity"): refs and
   blobs may go missing, be stale or be replayed at any time. Failing a
   check is **bad** (loud, data never used); absent or out of date is
@@ -64,10 +65,10 @@ Delete finished worktrees under `.claude/worktrees/` and their
   and depend on nothing that can't run on a microcontroller.
 - **Layers are features, not crates.** Each pattern in `docs/` is a module
   under `ddd_client::patterns` behind its own cargo feature, named after
-  the pattern (`capability`, `pointer`, `feed`, `identity`, `chat`). A
-  feature depends only on the features of the docs it depends on; `cli`
-  and `wasm` sit on top. The `ddd-client-features` check builds and tests
-  each feature alone: keep it in step.
+  the pattern (`capability`, `pointer`, `feed`, `identity`, `read-sharing`,
+  `chat`). A feature depends only on the features of the docs it depends
+  on; `cli` and `wasm` sit on top. The `ddd-client-features` check builds
+  and tests each feature alone: keep it in step.
 - Words as in `docs/`: author, signing key / verifying key (never
   public/private key), seed, read cap / write cap, pointer, target, entry.
 - Dependencies: all declared in the root `[workspace.dependencies]`;
