@@ -98,6 +98,11 @@
           );
 
         ddd-server = package "ddd-server" { DDD_GIT_REF = gitRef; };
+        adhoc-deploy = pkgs.callPackage ./nix/adhoc-deploy.nix {
+          inherit nixpkgs ddd-server gitRef;
+          serverModule = self.nixosModules.ddd-server;
+          inherit (commonArgs) version;
+        };
         # The `ddd` command-line client.
         ddd-client = package "ddd-client" { };
 
@@ -241,6 +246,10 @@
             site
             ;
           default = ddd-server;
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          inherit adhoc-deploy;
+          adhoc-deploy-test = pkgs.callPackage ./nix/adhoc-deploy-test.nix { inherit adhoc-deploy; };
         };
 
         checks = {
@@ -333,7 +342,7 @@
           inherit ddd-app;
         }
         # The app against a real server: loopback networking in the sandbox.
-        // lib.optionalAttrs pkgs.stdenv.isLinux { inherit ddd-app-server; };
+        // lib.optionalAttrs pkgs.stdenv.isLinux { inherit ddd-app-server adhoc-deploy; };
 
         devShells.default = craneLib.devShell {
           packages = [
@@ -346,5 +355,8 @@
 
         formatter = pkgs.nixfmt;
       }
-    );
+    )
+    // {
+      nixosModules.ddd-server = import ./nix/server.nix { inherit self; };
+    };
 }
