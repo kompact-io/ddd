@@ -1,9 +1,10 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, shallowRef, watch } from "vue";
 import AppIcon from "./AppIcon.vue";
 import IconButton from "./IconButton.vue";
 import InlineEdit from "./InlineEdit.vue";
-import ReadSetup from "./ReadSetup.vue";
+import ReadCode from "./ReadCode.vue";
+import ServerBuildCheck from "./ServerBuildCheck.vue";
 import ShareCode from "./ShareCode.vue";
 import { chatRows } from "./chat-list.js";
 import { badResponse, client, ContactInputError, DEFAULT_POLL_SECONDS, MAX_POLL_SECONDS, NAME_LIMIT, SIGNING_KEY_LENGTH } from "./ddd.js";
@@ -27,7 +28,7 @@ const chats = ref([]);
 const activeChats = computed(() => chats.value.filter((c) => !c.archived));
 const archivedChats = computed(() => chats.value.filter((c) => c.archived));
 const rows = computed(() => chatRows(screen.value === "archived" ? archivedChats.value : activeChats.value));
-const exchangeChats = computed(() => activeChats.value.filter((c) => c.setup));
+const exchangeChats = computed(() => activeChats.value.filter((c) => c.writable));
 const open = computed(() => chats.value.find((c) => c.key === key.value));
 const drafts = ref({});
 const names = ref({});
@@ -196,6 +197,7 @@ const contacts = computed(() => [...new Set([
 
 const busy = ref(false);
 const fieldError = ref("");
+const linkFeedback = ref(null);
 const cameraError = ref("");
 const contactId = computed(() => route.value.contactId);
 const contactFrom = computed(() => route.value.from);
@@ -214,8 +216,24 @@ const usableDefault = computed(() => {
 });
 const showNewServer = computed(() => editNewServer.value || !usableDefault.value);
 const joinName = ref("");
+const inviterId = ref("");
+const shareServer = ref("");
+const includeRoster = ref(false);
+const checkedCode = shallowRef(null);
+const selectedRoster = ref([]);
+const publishedLinks = ref({});
+const introOffer = ref(null);
+const introError = ref("");
 const inviteMode = computed(() => route.value.invite);
-const inviteHeading = ref();
+const isReply = computed(() => inviteMode.value === "return");
+const linkLabel = computed(() => isReply.value ? "Reply link" : "Invite link");
+const currentInvite = computed(() => publishedLinks.value.add?.withId === expectedId.value ? publishedLinks.value.add : undefined);
+const shownLink = computed(() => isReply.value ? publishedLinks.value.return : currentInvite.value);
+const suggestedShareServer = computed(() => screen.value === "join" ? usableDefault.value
+  : inviteMode.value === "check" ? currentInvite.value?.server || open.value?.server
+    : shownLink.value?.server || open.value?.server);
+const reviewHeading = ref();
+const linkHeading = ref();
 const inviteInputRevision = ref(0);
 const chatAction = ref("");
 const chatDialog = ref();
@@ -236,13 +254,15 @@ const nestedHeading = computed(() => {
     case "chat-options": return page("New chat", "Chats", "chats");
     case "new": return expectedId.value
       ? page("New chat", "contact", "contacts", { contactId: expectedId.value })
-      : page("New chat", "chat options", "chat-options");
-    case "join": return page("Join a chat", "chat options", "chat-options");
+      : page("New chat", "Chats", "chats");
+    case "join": return page("Join a chat", "Chats", "chats");
     case "new-contact": return page("New contact", "Contacts", "contacts");
     case "chat": return open.value && (open.value.archived
       ? page(open.value.name, "archived chats", "archived")
       : page(open.value.name, "Chats", "chats"));
-    case "chat-settings": return open.value && page("Chat Settings", "chat", "chat", { key: key.value });
+    case "chat-settings": return open.value && page({
+      add: "Invite link", check: "Accept reply", return: "Your reply link",
+    }[inviteMode.value] ?? "Chat Settings", "chat", "chat", { key: key.value });
     case "contacts": return contactId.value && (contactFrom.value
       ? page(label(contactId.value), "Chat Settings", "chat-settings", { key: contactFrom.value })
       : page(label(contactId.value), "Contacts", "contacts"));
@@ -319,11 +339,20 @@ async function applyIdentityAction() {
 
 function clearCodeError() {
   fieldError.value = cameraError.value = "";
+  linkFeedback.value = null;
+  checkedCode.value = null;
+  selectedRoster.value = [];
 }
 function applyRoute(next) {
+  if (key.value !== next.key && publishedLinks.value.key !== next.key) publishedLinks.value = {};
   route.value = next;
   const { view } = next;
   clearCodeError();
+  shareServer.value = "";
+  includeRoster.value = false;
+  inviterId.value = "";
+  introOffer.value = null;
+  introError.value = "";
   restoreError.value = "";
   confirmClear.value = false;
   identityError.value = "";
@@ -335,8 +364,15 @@ function applyRoute(next) {
     nickname.value = contactIdentity.value = "";
     contactError.value = null;
   }
-  nextTick(() => (next.invite ? inviteHeading : heading).value?.focus({ preventScroll: view === "join" }));
+  nextTick(() => heading.value?.focus());
 }
+watch(myId, (id, previous) => {
+  if (previous && id !== previous) {
+    publishedLinks.value = {};
+    clearCodeError();
+    introOffer.value = null;
+  }
+});
 
 function syncRoute() {
   if (busy.value) return;
@@ -381,17 +417,22 @@ function changeNewServer() {
 }
 
 async function cameraUnavailable() {
-  cameraError.value = "The camera couldn’t open. Check your browser permissions or paste the code instead.";
+  cameraError.value = "Camera unavailable. Check permissions or paste the link.";
   await record("camera");
 }
-const codeErrors = {
-  "not a chat setup": "This isn’t a DDD chat code. Check that you’ve pasted all of it.",
-  "a verifying identity is not a chat setup": "This is a verifying ID. Ask the member for their code for this chat.",
-  "the certificate doesn't check": "This code failed verification. It wasn’t used. Ask the member to show it again.",
-  "a setup for another chat": "This code is for a different chat. Nothing was joined or added. Ask for a code for this chat.",
-  "a setup for another server": "This code belongs to a different server. Nothing was joined or added.",
-  "That is your own setup.": "That’s your code. Scan or paste the other person’s instead.",
-  "That is a different identity.": "This code doesn’t match the selected contact. No member was added.",
+const inputProblems = {
+  "not a read share code": "This isn’t a DDD link. Check that you’ve pasted all of it.",
+  "That is your own invite.": "That’s your invite link. Use the one you received.",
+  "That is your own reply.": "That’s your reply link. Use the one you received.",
+  "Enter the share server.": "Open Link options and enter the share server URL.",
+};
+const verificationProblems = {
+  "not a chat invite": "This link doesn’t contain a valid invite.",
+  "not a chat certificate": "This link doesn’t contain a valid reply.",
+  "the chat certificate doesn't check": "The member’s certificate didn’t verify for this chat.",
+  "an invite for another chat": "This invite is for a different chat.",
+  "the identity doesn't match": "The identity doesn’t match the selected contact.",
+  "this author already has a different identity": "This author already has a different accepted identity.",
 };
 
 async function saveServer(value) {
@@ -488,47 +529,143 @@ async function start() {
   if (k && chats.value.some((c) => c.key === k)) exchange(k, "add", withId);
 }
 
-async function readSetup(text) {
+function codeError(e, fallback) {
+  const message = e?.message ?? String(e);
+  if (Object.hasOwn(verificationProblems, message) || badResponse(e)) {
+    const reason = Object.hasOwn(verificationProblems, message) ? ` ${verificationProblems[message]}` : "";
+    linkFeedback.value = { type: "bad", text: `Verification failed.${reason} The data wasn’t used.` };
+    return record("rejected");
+  }
+  const urlProblem = /^(This page needs an HTTPS|Use an HTTP|Enter a full server)/.test(message);
+  linkFeedback.value = { type: "error", text: Object.hasOwn(inputProblems, message) ? inputProblems[message]
+    : urlProblem ? "Use an HTTP(S) server URL allowed by this browser." : fallback };
+}
+
+async function readCode(text) {
   if (busy.value || !text) return;
-  const adding = screen.value === "chat-settings";
+  const adding = inviteMode.value === "check";
   if (!adding && screen.value !== "join") return;
-  if (adding && (!open.value?.setup || open.value.archived)) return;
-  const withId = expectedId.value;
-  let k = key.value;
-  let success = false;
+  if (adding && (!open.value?.writable || open.value.archived)) return;
   clearCodeError();
+  introOffer.value = null;
   busy.value = true;
   try {
-    if (adding) {
-      const member = await ddd.add(k, text, withId);
-      notice(member.added ? "Member added on this device." : "This member is already in this chat.");
-      if (member.added) await record("added");
+    const fallback = shareServer.value || suggestedShareServer.value;
+    checkedCode.value = adding
+      ? await ddd.previewReply(key.value, text, fallback, expectedId.value)
+      : await ddd.previewInvite(text, fallback, inviterId.value || undefined);
+    if (checkedCode.value) {
+      nextTick(() => reviewHeading.value?.focus());
+      if (checkedCode.value.badRoster) await record("rejected");
     } else {
-      k = await ddd.scan(text, joinName.value.trim() || "Untitled chat");
-      joinName.value = "";
-      notice("Code accepted. Show your code back.");
-      await record("joined");
+      linkFeedback.value = { type: "missing", text: `This ${adding ? "reply" : "invite"} link is unavailable. Ask for a fresh link.` };
     }
-    await updateViews();
-    success = true;
   } catch (e) {
-    const message = e?.message ?? String(e);
-    fieldError.value = Object.hasOwn(codeErrors, message)
-      ? codeErrors[message]
-      : message.startsWith("This page needs an HTTPS") || message.startsWith("Use an HTTP") || message.startsWith("Enter a full server")
-        ? "This code doesn’t use a server URL this browser can access. Ask the member for an HTTPS server."
-        : "Couldn’t use this code on this device.";
-    await record("rejected");
+    await codeError(e, "Couldn’t check the link. Check your connection and try again.");
   } finally {
     busy.value = false;
   }
-  if (success) {
-    if (adding) {
+}
+
+async function acceptCode() {
+  const offer = checkedCode.value;
+  if (!offer || busy.value) return;
+  let joined;
+  let accepted = false;
+  busy.value = true;
+  linkFeedback.value = null;
+  try {
+    if (offer.invite) {
+      joined = await ddd.acceptInvite(offer, joinName.value.trim() || "Untitled chat", selectedRoster.value);
+      publishedLinks.value = { key: joined.key, return: { code: joined.reply, server: offer.shareServer, skipped: joined.skipped } };
+      joinName.value = "";
+      await record("joined", ...(joined.skipped ? ["rejected"] : []));
+    } else {
+      const added = await ddd.acceptMember(key.value, offer, expectedId.value);
+      if (added) await record("added");
+      introOffer.value = offer;
       inviteInputRevision.value++;
-      go("chat-settings", k);
-    } else exchange(k, "return");
-    pollAll();
+    }
+    accepted = true;
+    clearCodeError();
+    await updateViews();
+  } catch (e) {
+    await codeError(e, offer.invite ? "Couldn’t join and publish your reply link. Check the share server and try again."
+      : "Couldn’t accept this reply on this device.");
+  } finally {
+    busy.value = false;
   }
+  if (joined) exchange(joined.key, "return");
+  else if (accepted) nextTick(() => reviewHeading.value?.focus());
+  if (accepted) pollAll();
+}
+
+async function publishCode() {
+  if (busy.value) return;
+  const k = key.value;
+  const mode = inviteMode.value;
+  const reply = isReply.value;
+  const withId = expectedId.value;
+  linkFeedback.value = null;
+  busy.value = true;
+  try {
+    const server = serverUrl(shareServer.value || suggestedShareServer.value);
+    const code = await ddd.publishCode(k, server, { roster: includeRoster.value, reply });
+    publishedLinks.value = { ...publishedLinks.value, key: k, [mode]: { code, server, withId } };
+    nextTick(() => linkHeading.value?.focus());
+  } catch (e) {
+    await codeError(e, "Couldn’t create the link. Check the share server and try again.");
+  } finally {
+    busy.value = false;
+  }
+}
+
+function introStatus(chat, intro) {
+  const accepted = chat.members.find((m) => m.author === intro.author);
+  if (intro.author === chat.key || accepted?.id === intro.id) return "accepted";
+  if (accepted) return "conflict";
+  return "pending";
+}
+
+async function acceptIntro(intro) {
+  if (busy.value) return;
+  introError.value = "";
+  let accepted = false;
+  busy.value = true;
+  try {
+    accepted = await ddd.acceptMember(key.value, { ...intro, ownId: myId.value });
+    if (accepted) await record("added");
+    notice("Introduction accepted on this device.");
+    await updateViews();
+  } catch (e) {
+    await codeError(e, "Couldn’t accept this introduction on this device.");
+    introError.value = linkFeedback.value.text;
+    linkFeedback.value = null;
+  } finally {
+    busy.value = false;
+  }
+  if (accepted) pollAll();
+}
+
+async function publishIntro(author) {
+  if (busy.value || sending.value[key.value]) return;
+  let goToChat = false;
+  busy.value = true;
+  try {
+    await ddd.introduce(key.value, author);
+    if (introOffer.value?.author === author) {
+      goToChat = true;
+    }
+    notice("Introduction published. Other members can choose to accept it.");
+    await record("published");
+    await updateViews();
+  } catch {
+    notice("Couldn’t publish the introduction.");
+    await record("sendFailed");
+  } finally {
+    busy.value = false;
+  }
+  if (goToChat) go("chat", key.value);
 }
 
 async function saveName(value) {
@@ -590,7 +727,7 @@ watch(() => open.value?.log, () => {
 async function send() {
   const k = key.value;
   const text = draft.value;
-  if (!open.value?.setup || open.value.archived || !text.trim() || sending.value[k]) return;
+  if (!open.value?.writable || open.value.archived || !text.trim() || sending.value[k]) return;
   sending.value[k] = true;
   delete sendError.value[k];
   try {
@@ -730,7 +867,7 @@ async function clearEvents() {
       </section>
       <section class="panel stack">
         <h2>Chat</h2>
-        <p>Members exchange codes to share the chat secret and verify who they’re talking to. Their apps check each other’s refs for new messages, then download and decrypt the message blobs on their devices. Share chat codes privately.</p>
+        <p>Share an invite link privately. The person who joins sends back a reply link so you can accept them. Other members can accept them from an introduction in the chat.</p>
       </section>
     </template>
     <p v-else-if="fatal" class="banner bad" role="alert">DDD couldn’t open local storage. Check that this browser allows site storage and reload.</p>
@@ -755,11 +892,6 @@ async function clearEvents() {
         </a>
         <h1 ref="heading" tabindex="-1" :title="nestedHeading.title">{{ nestedHeading.title }}</h1>
         <div v-if="screen === 'chat'" class="chat-tools">
-          <small class="chat-updated">
-            <span>Last updated</span>
-            <time v-if="open.lastUpdated != null" :datetime="new Date(open.lastUpdated).toISOString()">{{ updatedTime.format(open.lastUpdated) }}</time>
-            <span v-else>Never</span>
-          </small>
           <div class="actions" role="group" aria-label="Chat actions">
             <IconButton icon="refresh" label="Refresh" :aria-busy="polling && !open.archived"
               :disabled="polling || open.archived" @click="refresh" />
@@ -772,9 +904,8 @@ async function clearEvents() {
         <div v-if="screen === 'chats'" class="list-heading">
           <h1 ref="heading" tabindex="-1">Chats</h1>
           <div class="actions">
-            <IconButton class="plain" icon="archive" label="Archived" :disabled="busy" @click="go('archived')" />
-            <IconButton class="primary" icon="plus" label="New" aria-label="New chat"
-              :disabled="busy" @click="go('chat-options')" />
+            <IconButton icon="join" label="Join" aria-label="Join a chat" :disabled="busy" @click="go('join')" />
+            <IconButton class="primary" icon="plus" label="New" aria-label="New chat" :disabled="busy" @click="go('new')" />
           </div>
         </div>
         <ul v-if="rows.length" class="chat-list">
@@ -795,7 +926,9 @@ async function clearEvents() {
         </ul>
         <div v-else class="empty panel">
           <h2>{{ screen === "archived" ? "No archived chats" : "No chats" }}</h2>
+          <p v-if="screen === 'chats'">Start a chat or join with an invite link.</p>
         </div>
+        <IconButton v-if="screen === 'chats'" class="plain" icon="archive" label="Archived" :disabled="busy" @click="go('archived')" />
       </template>
 
       <template v-else-if="screen === 'chat-options'">
@@ -807,11 +940,11 @@ async function clearEvents() {
 
       <template v-else-if="screen === 'new'">
         <form class="panel stack" @submit.prevent="start">
-          <p v-if="expectedId">Exchange with <strong>{{ label(expectedId) }}</strong></p>
+          <p v-if="expectedId">Invite <strong>{{ label(expectedId) }}</strong></p>
           <label for="chat-name">Chat name <small>(only on this device)</small></label>
           <input id="chat-name" v-model="chatName" :maxlength="NAME_LIMIT" placeholder="e.g. Weekend plans" />
           <div v-if="showNewServer" class="stack">
-            <label for="new-server">Server</label>
+            <label for="new-server">Chat server</label>
             <input id="new-server" ref="newServerField" v-model="newServerInput" inputmode="url" spellcheck="false" autocapitalize="off" autocomplete="off"
               placeholder="https://ddd.example" :aria-invalid="!!fieldError" :aria-describedby="fieldError ? 'new-server-error' : undefined"
               @input="fieldError = ''" />
@@ -822,7 +955,7 @@ async function clearEvents() {
             </details>
           </div>
           <div v-else class="server-line">
-            <small>{{ usableDefault }}</small>
+            <small>Chat server: {{ usableDefault }}</small>
             <IconButton class="plain" icon="edit" label="Change" aria-label="Change server" @click="changeNewServer" />
           </div>
           <IconButton type="submit" class="primary" icon="plus" :label="busy ? 'Starting…' : 'Create'" :aria-busy="busy" :disabled="busy" />
@@ -846,21 +979,124 @@ async function clearEvents() {
         </form>
       </template>
 
-      <template v-else-if="screen === 'join'">
-        <section class="panel stack">
-          <label for="join-name">Chat name <small>(optional, only on this device)</small></label>
-          <input id="join-name" v-model="joinName" :maxlength="NAME_LIMIT" placeholder="e.g. Weekend plans" />
-          <p v-if="cameraError" class="input-error" role="alert">{{ cameraError }}</p>
-          <ReadSetup action="Join" :busy="busy" :error="fieldError" @submit="readSetup" @clear="clearCodeError" @camera="cameraUnavailable" />
+      <template v-else-if="screen === 'join' || inviteMode === 'check'">
+        <p v-if="inviteMode === 'check'" class="muted">For <strong>{{ open.name }}</strong><template v-if="expectedId"> · From <strong>{{ label(expectedId) }}</strong></template></p>
+        <p v-if="linkFeedback" class="banner" :class="{ bad: linkFeedback.type === 'bad', muted: linkFeedback.type === 'missing' }"
+          :role="linkFeedback.type === 'missing' ? 'status' : 'alert'">{{ linkFeedback.text }}</p>
+        <section v-if="introOffer" class="panel stack">
+          <h2 ref="reviewHeading" tabindex="-1">{{ label(introOffer.id) }} is in your roster</h2>
+          <template v-if="open.members.length > 1">
+            <p>Introduce them so other members can choose to accept them.</p>
+            <IconButton class="primary" icon="send" label="Introduce" :disabled="busy || sending[key]" @click="publishIntro(introOffer.author)" />
+          </template>
+          <IconButton :class="{ primary: open.members.length === 1 }" icon="chats" label="Open chat" :disabled="busy" @click="go('chat', key)" />
         </section>
+        <section v-else-if="checkedCode" class="panel stack">
+          <h2 ref="reviewHeading" tabindex="-1">{{ checkedCode.invite ? "Invite verified" : "Reply verified" }}</h2>
+          <p>{{ checkedCode.invite ? "Invited by" : "Reply from" }} <strong>{{ label(checkedCode.invite ? checkedCode.inviter.id : checkedCode.id) }}</strong>.</p>
+          <details class="help">
+            <summary>Verification details</summary>
+            <p>Verifying ID: <code>{{ checkedCode.invite ? checkedCode.inviter.id : checkedCode.id }}</code></p>
+            <p v-if="checkedCode.invite">Chat server: <code>{{ checkedCode.chatServer }}</code></p>
+            <p>A verified certificate doesn’t prove who sent the link. Only accept a link you were expecting.</p>
+          </details>
+          <template v-if="checkedCode.invite">
+            <label for="join-name">Chat name <small>(optional, only on this device)</small></label>
+            <input id="join-name" v-model="joinName" :maxlength="NAME_LIMIT" :disabled="busy" placeholder="e.g. Weekend plans" />
+            <p v-if="checkedCode.badRoster" class="banner bad" role="alert">Some optional members failed verification and were skipped. You can still join.</p>
+            <fieldset v-if="checkedCode.roster.length" class="stack roster-options">
+              <legend>Optional members</legend>
+              <small>Only the people you select here will be added alongside the inviter.</small>
+              <label v-for="m in checkedCode.roster" :key="m.author" class="check-option">
+                <input v-model="selectedRoster" type="checkbox" :value="m.author" :disabled="busy" /> {{ label(m.id) }}
+              </label>
+            </fieldset>
+            <p>Joining accepts the inviter and creates a reply link to send back.</p>
+          </template>
+          <p v-else>Accept to add this member and start checking for their messages.</p>
+          <div class="actions">
+            <IconButton class="primary" :icon="checkedCode.invite ? 'join' : 'plus'" :label="checkedCode.invite ? 'Join chat' : 'Accept member'"
+              :disabled="busy" @click="acceptCode" />
+            <button class="plain" type="button" :disabled="busy" @click="clearCodeError">Use another link</button>
+          </div>
+        </section>
+        <section v-show="!checkedCode && !introOffer" :key="`${currentHash}:${inviteInputRevision}`" class="panel stack">
+          <p>{{ inviteMode === "check" ? "Scan or paste the reply link from the person you invited." : "Scan or paste the invite link you received." }}</p>
+          <p v-if="cameraError" class="input-error" role="alert">{{ cameraError }}</p>
+          <details class="help">
+            <summary>Link options</summary>
+            <div class="stack">
+              <label for="read-share-server">Share server <small>(if the link doesn’t include one)</small></label>
+              <input id="read-share-server" v-model.trim="shareServer" v-bind="serverInputAttrs" :disabled="busy"
+                :placeholder="suggestedShareServer || serverInputAttrs.placeholder" @input="clearCodeError" />
+              <small>The share server holds the link. It can differ from the chat server.</small>
+              <template v-if="screen === 'join' && contacts.length">
+                <label for="inviter-id">Expected inviter</label>
+                <select id="inviter-id" v-model="inviterId" :disabled="busy" @change="clearCodeError">
+                  <option value="">No contact selected</option>
+                  <option v-for="id in contacts" :key="id" :value="id">{{ label(id) }}</option>
+                </select>
+              </template>
+            </div>
+          </details>
+          <ReadCode :kind="inviteMode === 'check' ? 'reply' : 'invite'" :busy="busy" @submit="readCode" @clear="clearCodeError" @camera="cameraUnavailable" />
+        </section>
+        <button v-if="introOffer" type="button" class="plain" :disabled="busy" @click="introOffer = null">Check another reply</button>
+        <IconButton v-else-if="inviteMode === 'check' && !checkedCode" class="plain" icon="qr" label="Invite link"
+          :disabled="busy" @click="exchange(key, 'add', expectedId)" />
+      </template>
+
+      <template v-else-if="inviteMode && open">
+        <p class="muted">For <strong>{{ open.name }}</strong><template v-if="expectedId"> · To <strong>{{ label(expectedId) }}</strong></template></p>
+        <p v-if="!isReply" class="banner link-warning"><strong>Share privately.</strong> Anyone who opens the invite link gets read access. Expiry doesn’t take that access back.</p>
+        <p v-if="shownLink?.skipped" class="banner bad" role="alert">Some selected members conflict with an accepted identity and weren’t added.</p>
+        <p v-if="linkFeedback" class="banner" :class="{ bad: linkFeedback.type === 'bad' }" role="alert">{{ linkFeedback.text }}</p>
+        <section v-if="shownLink" class="panel stack">
+          <h2 ref="linkHeading" tabindex="-1">{{ linkLabel }} ready</h2>
+          <p>{{ isReply ? "Send it back to the person who invited you so they can accept you." : "Send it to the person you want to invite. They’ll send you a reply link." }}</p>
+          <ShareCode :key="shownLink.code" :value="shownLink.code" :label="linkLabel" @event="record" @notice="notice" />
+        </section>
+        <div class="actions">
+          <IconButton v-if="isReply && shownLink" class="primary" icon="chats" label="Open chat" :disabled="busy" @click="go('chat', key)" />
+          <IconButton v-if="!isReply && shownLink" class="primary" icon="forward" label="Check reply"
+            :disabled="busy" @click="exchange(key, 'check', expectedId)" />
+        </div>
+        <section class="panel stack">
+          <details class="help">
+            <summary>{{ shownLink ? "New link options" : "Link options" }}</summary>
+            <div class="stack">
+              <label for="publish-share-server">Share server <small>(optional)</small></label>
+              <input id="publish-share-server" v-model.trim="shareServer" v-bind="serverInputAttrs" :disabled="busy"
+                :placeholder="suggestedShareServer" @input="clearCodeError" />
+              <small>The share server holds the link. It can differ from the chat server.</small>
+              <ServerBuildCheck label="share server" :server="shareServer || suggestedShareServer" />
+              <label v-if="!isReply && open.members.length" class="check-option">
+                <input v-model="includeRoster" type="checkbox" :disabled="busy" /> Include optional members
+              </label>
+              <small v-if="!isReply && open.members.length">The recipient chooses whether to accept members from your roster.</small>
+            </div>
+          </details>
+          <IconButton :class="{ primary: !shownLink }" icon="qr" :label="busy ? 'Creating…' : shownLink ? 'Create fresh link' : `Create ${isReply ? 'reply' : 'invite'} link`"
+            :aria-busy="busy" :disabled="busy" @click="publishCode" />
+        </section>
+        <IconButton v-if="!isReply && !shownLink" class="plain" icon="forward" label="Already have a reply?" :disabled="busy" @click="exchange(key, 'check', expectedId)" />
       </template>
 
       <template v-else-if="screen === 'chat' && open">
+        <div class="actions chat-summary">
+          <IconButton v-if="open.writable && !open.archived" class="plain" icon="plus" label="Invite" :disabled="busy" @click="exchange(key)" />
+          <small>
+            Last updated:
+            <time v-if="open.lastUpdated != null" :datetime="new Date(open.lastUpdated).toISOString()">{{ updatedTime.format(open.lastUpdated) }}</time>
+            <span v-else>Never</span>
+          </small>
+        </div>
         <p v-if="open.archived" class="banner muted">Archived on this device.</p>
         <p v-if="badMembers(open).length" class="banner bad" role="alert">
           Verification failed for {{ badMembers(open).map((m) => label(m.id)).join(", ") }}. Data that failed checks was ignored.
         </p>
         <p v-if="failures[key]?.bad" class="banner bad" role="alert">A server response failed verification. It was ignored.</p>
+        <p v-if="introError" class="banner bad" role="alert">{{ introError }}</p>
         <p v-if="!open.archived && failures[key]?.failed" class="banner muted">Last refresh was incomplete. Some messages may be unavailable.</p>
         <div ref="transcript" class="transcript" tabindex="0" role="region" aria-label="Conversation">
           <div v-if="!open.log.some((e) => !e.note)" class="empty">
@@ -871,16 +1107,26 @@ async function clearEvents() {
               <template v-if="e.note">{{ who(open, e.from) }}: {{ e.text }}</template>
               <article v-else>
                 <div class="message-meta"><strong>{{ who(open, e.from) }}</strong> <small title="Time reported by the sender">{{ dateTime(e.time) }}</small></div>
-                <div class="message-text" v-html="render(e.text)"></div>
+                <div v-if="e.intro" class="message-text">
+                  <p v-if="introStatus(open, e.intro) === 'conflict'" class="input-error" role="alert">Introduction conflicts with an accepted identity. It wasn’t used.</p>
+                  <template v-else>
+                    <p>Introduced <strong>{{ e.intro.author === key ? "you" : label(e.intro.id) }}</strong>.</p>
+                    <template v-if="open.writable && !open.archived && e.intro.certificate && introStatus(open, e.intro) === 'pending'">
+                      <p class="muted">Verified · Not in your roster</p>
+                      <IconButton icon="plus" label="Accept introduction" :disabled="busy" @click="acceptIntro(e.intro)" />
+                    </template>
+                  </template>
+                </div>
+                <div v-else class="message-text" v-html="render(e.text)"></div>
               </article>
             </li>
           </ol>
         </div>
-        <p v-if="!open.setup" class="banner muted">This chat is read-only without its original signing key.</p>
+        <p v-if="!open.writable" class="banner muted">This chat is read-only without its original signing key.</p>
         <form v-if="!open.archived" class="composer stack" @submit.prevent="send">
           <label for="message">Message</label>
           <textarea
-            id="message" v-model="draft" rows="3" :readonly="!open.setup"
+            id="message" v-model="draft" rows="3" :readonly="!open.writable"
             :aria-invalid="!!sendError[key]" :aria-describedby="sendError[key] ? 'send-error' : undefined"
             @keydown.ctrl.enter.prevent="send" @keydown.meta.enter.prevent="send"
           ></textarea>
@@ -891,7 +1137,7 @@ async function clearEvents() {
               <p>Use Markdown to format your message. Press Ctrl/⌘ + Enter to send.</p>
             </details>
             <IconButton type="submit" class="primary" icon="send" :label="sending[key] ? 'Publishing…' : 'Send'"
-              :aria-busy="!!sending[key]" :disabled="!open.setup || !draft.trim() || sending[key]" />
+              :aria-busy="!!sending[key]" :disabled="!open.writable || !draft.trim() || sending[key]" />
           </div>
         </form>
       </template>
@@ -901,17 +1147,23 @@ async function clearEvents() {
           <InlineEdit :key="key" label="Chat name" :value="open.name" hint="Only on this device."
             :input-attrs="{ maxlength: NAME_LIMIT, required: true }" :save="saveChatName" :disabled="busy" />
         </section>
-        <section class="panel">
-          <InlineEdit :key="key" label="Server" :value="open.server" :input-attrs="serverInputAttrs"
+        <section class="panel stack">
+          <InlineEdit :key="key" label="Chat server" :value="open.server" :input-attrs="serverInputAttrs"
             hint="Other members must use the same server. Changing this URL doesn’t move messages or update other devices."
             :save="saveChatServer" :disabled="busy || sending[key]" />
+          <ServerBuildCheck :key="`build:${key}`" label="chat server" :server="open.server" />
         </section>
         <p v-if="failures[key]?.bad" class="banner bad" role="alert">A server response failed verification. It was ignored.</p>
         <section class="panel stack">
           <h2>Members</h2>
+          <div v-if="open.writable && !open.archived" class="actions">
+            <IconButton class="primary" icon="qr" label="Invite link" :disabled="busy" @click="exchange(key)" />
+            <IconButton icon="join" label="Accept reply" :disabled="busy" @click="exchange(key, 'check')" />
+            <IconButton icon="qr" label="My reply link" :disabled="busy" @click="exchange(key, 'return')" />
+          </div>
           <ul class="rows">
             <li class="contact-row"><strong>Me</strong></li>
-            <li v-for="m in open.members" :key="m.author">
+            <li v-for="m in open.members" :key="m.author" class="member-row">
               <a class="chat-row" :href="routeHash({ view: 'contacts', contactId: m.id, from: key })">
                 <span class="chat-row-main">
                   <strong>{{ label(m.id) }}</strong>
@@ -920,28 +1172,14 @@ async function clearEvents() {
                 </span>
                 <AppIcon class="row-chevron" name="forward" />
               </a>
+              <IconButton v-if="open.writable && !open.archived" icon="send" label="Introduce"
+                :aria-label="`Introduce ${label(m.id)} to this chat`" :disabled="busy || sending[key]" @click="publishIntro(m.author)" />
             </li>
           </ul>
           <details class="help">
             <summary>Who’s in this list?</summary>
-            <p>You and the members whose codes you added. There’s no server roster. To exclude someone, start a new chat and exchange new codes.</p>
+            <p>You and the members you accepted. There’s no server roster. To exclude someone, start a new chat.</p>
           </details>
-        </section>
-        <section class="panel stack">
-          <h2 ref="inviteHeading" tabindex="-1">Invite</h2>
-          <p v-if="open.archived">Restore this chat to invite members.</p>
-          <p v-else-if="!open.setup">Inviting requires the chat’s original signing key.</p>
-          <template v-else>
-            <p v-if="inviteMode === 'return'">Show your code back to the person who invited you.</p>
-            <p v-if="expectedId">Contact: <strong>{{ label(expectedId) }}</strong></p>
-            <ShareCode :key="currentHash" :value="open.setup" label="Chat join code" @event="record" @notice="notice">
-              <template #heading><h3>My &amp; Chat code</h3></template>
-              <p class="muted">Share privately. Anyone with this code can read the chat.</p>
-            </ShareCode>
-            <p v-if="cameraError" class="input-error" role="alert">{{ cameraError }}</p>
-            <ReadSetup :key="`${currentHash}:${inviteInputRevision}`" title="Their code" action="Add" :busy="busy" :error="fieldError"
-              @submit="readSetup" @clear="clearCodeError" @camera="cameraUnavailable" />
-          </template>
         </section>
         <section class="panel stack">
           <h2>Archive &amp; delete</h2>
@@ -1038,7 +1276,7 @@ async function clearEvents() {
         <p v-else class="empty panel">No events recorded yet.</p>
         <details class="help">
           <summary>What’s recorded here?</summary>
-          <p>This device keeps the latest {{ EVENT_LIMIT }} actions, refresh problems, and verification events. The download contains only their timestamps and event codes, never messages, chat codes, URLs, keys, or raw errors.</p>
+          <p>This device keeps the latest {{ EVENT_LIMIT }} actions, refresh problems, and verification events. The download contains only their timestamps and event codes, never messages, links, URLs, keys, or raw errors.</p>
         </details>
         <IconButton v-if="events.length && !confirmClear" icon="trash" label="Clear" aria-label="Clear history on this device" @click="confirmClear = true" />
         <div v-if="confirmClear" class="actions">
@@ -1064,8 +1302,9 @@ async function clearEvents() {
             :input-attrs="serverInputAttrs" />
           <details class="help">
             <summary>When is this server used?</summary>
-            <p>Only when you start a new chat. A chat you join uses the server named in its code.</p>
+            <p>Used for new chats and for read share codes that don’t name a share server. An existing chat keeps its own server.</p>
           </details>
+          <ServerBuildCheck label="default server" :server="server" />
           <InlineEdit label="Polling cadence" :value="pollSeconds" :display="pollSeconds ? `${pollSeconds} s` : 'Off (0 s)'"
             hint="Default: 5 seconds. Set to 0 to turn off automatic polling. You can still refresh chats manually."
             :input-attrs="{ type: 'number', min: 0, max: MAX_POLL_SECONDS, step: 1, required: true }" :save="saveCadence" :disabled="busy" />

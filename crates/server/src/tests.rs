@@ -1,5 +1,4 @@
-//! The service in memory: each check of the protocol, and each status in
-//! the Errors table.
+//! The service in memory: build info, protocol checks and errors.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -116,6 +115,7 @@ async fn caps_and_routes() {
     let r = ref_path(&ref_at(1));
     for (method, path, status) in [
         ("GET", "/nope".to_string(), 404),
+        ("GET", "/ddd/v1/info".into(), 404),
         ("GET", "/ddd/v1/b".into(), 404),
         ("GET", format!("/ddd/v1/b/0/{d}"), 404),
         ("GET", format!("/ddd/v1/b/{d}x"), 400),
@@ -130,6 +130,24 @@ async fn caps_and_routes() {
             assert_eq!(res.header("content-type"), Some(header::TEXT));
         }
     }
+}
+
+#[tokio::test]
+async fn build_info() {
+    let origin = ("origin", "https://app.example");
+    let res = t().send("GET", "/info", &[origin], b"").await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.header("content-type"), Some("application/cbor"));
+    assert_eq!(res.header("cache-control"), Some("no-store"));
+    assert_eq!(res.header("access-control-allow-origin"), Some("*"));
+    let mut cbor = minicbor::Decoder::new(&res.body);
+    assert_eq!(cbor.array().unwrap(), Some(2));
+    assert_eq!(cbor.str().unwrap(), env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        cbor.str().unwrap(),
+        option_env!("DDD_GIT_REF").unwrap_or("unknown")
+    );
+    assert_eq!(cbor.position(), res.body.len());
 }
 
 #[test]

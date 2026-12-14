@@ -33,13 +33,17 @@ export DDD_DIR="$(mktemp -d)"
 alias ddd='cargo run -q -p ddd-client --'
 ddd id new
 ddd chat start test
+ddd chat invite test
 ```
 
 Open the Vite URL, generate a signing key, and use **Join** with the CLI’s
-chat code. Copy the app’s code back to the CLI. Share chat codes privately.
+invite code. Check and accept the invite; copy the app’s reply code back
+to the CLI. Share codes privately. The invite and reply are short-lived
+read shares. `ddd chat invite --share-server URL test` can publish an
+invite on a different server from the chat.
 
 ```sh
-ddd chat add test '<app code>'
+ddd chat accept-reply test '<app reply code>'
 ddd chat send test 'hello from the CLI'
 ddd chat poll test
 ```
@@ -56,6 +60,56 @@ nix flake check           # build, clippy -D warnings, fmt, tests, no_std builds
 ```
 
 Inside the shell, the usual `cargo build`, `cargo test` and `cargo nextest run` work.
+
+## Ad-hoc deployment
+
+Needs: a systemd host with Nix (NixOS here), on the same system as the
+build machine; an SSH login there as root, or as a Nix
+`trusted-users` member with `sudo`.
+
+**1. Set up the host (once):** an HTTPS proxy to the server, e.g. in its
+NixOS configuration:
+
+```nix
+services.caddy = {
+  enable = true;
+  virtualHosts."ddd.example.org".extraConfig = "reverse_proxy 127.0.0.1:8080";
+};
+```
+
+Then create the config file. Empty means defaults, listening on
+`127.0.0.1:8080`; set `listen` to use another port:
+
+```sh
+ssh "$host" sudo touch /etc/ddd-server.toml
+```
+
+**2. Deploy** (again for each new version), from a clean checkout:
+
+```sh
+bundle=$(nix build .#adhoc-deploy --no-link --print-out-paths)
+nix copy --no-check-sigs --to "ssh-ng://$host" "$bundle"
+ssh "$host" sudo "$bundle/bin/activate"
+```
+
+**3. Check** that the server runs this build, then try a chat from the
+Pages app with `https://ddd.example.org` as its server:
+
+```sh
+nix shell .#ddd-client -c ddd server --share-server https://ddd.example.org
+```
+
+**4. Stop:**
+
+```sh
+ssh "$host" sudo "$bundle/bin/deactivate"
+```
+
+Stopping or rebooting removes the service; the config and database
+(`/var/lib/ddd-server/ddd.redb`, made by systemd) stay. Logs:
+`journalctl -u ddd-server`. Config keys: `listen`, `max_blob_size`,
+`max_blob_lifetime`, `max_ref_lifetime`, `sweep_interval` (bytes,
+seconds).
 
 ## Layout
 

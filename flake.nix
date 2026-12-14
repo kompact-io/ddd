@@ -60,6 +60,8 @@
         # Host dependencies for the whole workspace, built once.
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
+        gitRef = self.dirtyRev or self.rev or "unknown";
+
         # Cross builds: one crate for one target, with its own dependency cache.
         crossArgs =
           {
@@ -91,10 +93,16 @@
               pname = name;
               cargoExtraArgs = "--locked -p ${name}";
               doCheck = false; # tests run once, in checks.nextest
+              # Here, not in commonArgs, so dependencies don't rebuild per commit.
+              DDD_GIT_REF = gitRef;
             }
           );
 
         ddd-server = package "ddd-server";
+        adhoc-deploy = pkgs.callPackage ./nix/adhoc-deploy.nix {
+          inherit nixpkgs ddd-server;
+          serverModule = self.nixosModules.ddd-server;
+        };
         # The `ddd` command-line client.
         ddd-client = package "ddd-client";
 
@@ -172,7 +180,7 @@
           ];
           env = {
             DDD_WASM = ddd-wasm;
-            DDD_GIT_REF = self.dirtyRev or self.rev or "unknown";
+            DDD_GIT_REF = gitRef;
           };
           buildPhase = "pnpm build";
           doCheck = true;
@@ -181,18 +189,23 @@
         });
 
         # The app's chats (app/src/ddd.test.js) against a real ddd-server on
-        # a free loopback port.
+        # separate free loopback ports for chat and link sharing.
         ddd-app-server = ddd-app.overrideAttrs {
           pname = "ddd-app-server";
           buildPhase = "true";
           checkPhase = ''
-            port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
-            ${ddd-server}/bin/ddd-server --listen 127.0.0.1:$port --data "$TMPDIR/ddd.redb" &
-            trap "kill $!" EXIT
-            export DDD_SERVER=http://127.0.0.1:$port
-            for i in $(seq 100); do
-              node -e 'fetch(process.env.DDD_SERVER + "/ddd/v1/").catch(() => process.exit(1))' && break
-              sleep 0.1
+            pids=()
+            trap 'kill "''${pids[@]}"' EXIT
+            for var in DDD_SERVER DDD_SHARE_SERVER; do
+              port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
+              ${ddd-server}/bin/ddd-server --listen 127.0.0.1:$port --data "$TMPDIR/$var.redb" &
+              pids+=($!)
+              url=http://127.0.0.1:$port
+              export "$var=$url"
+              for i in $(seq 100); do
+                node -e 'fetch(process.argv[1] + "/ddd/v1/").catch(() => process.exit(1))' "$url" && break
+                sleep 0.1
+              done
             done
             pnpm vitest run src/ddd.test.js
           '';
@@ -233,10 +246,24 @@
             site
             ;
           default = ddd-server;
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          inherit adhoc-deploy;
         };
 
         checks = {
           inherit ddd-server ddd-client site;
+
+          ddd-server-version = pkgs.runCommand "ddd-server-version" { } ''
+            actual=$(${ddd-server}/bin/ddd-server --version)
+            expected=${lib.escapeShellArg "ddd-server ${commonArgs.version} (${gitRef})"}
+            if [ "$actual" != "$expected" ]; then
+              echo "Expected: $expected"
+              echo "Actual:   $actual"
+              exit 1
+            fi
+            touch $out
+          '';
 
           clippy = craneLib.cargoClippy (
             commonArgs
@@ -290,7 +317,7 @@
               pname = "ddd-client-features";
               doInstallCargoArtifacts = false;
               buildPhaseCargoCommand = ''
-                for f in "" std capability pointer feed identity chat cli wasm; do
+                for f in "" std capability pointer feed identity read-sharing chat cli wasm; do
                   cargo test --locked -p ddd-client --no-default-features --features "$f"
                 done
               '';
@@ -314,7 +341,7 @@
           inherit ddd-app;
         }
         # The app against a real server: loopback networking in the sandbox.
-        // lib.optionalAttrs pkgs.stdenv.isLinux { inherit ddd-app-server; };
+        // lib.optionalAttrs pkgs.stdenv.isLinux { inherit ddd-app-server adhoc-deploy; };
 
         devShells.default = craneLib.devShell {
           packages = [
@@ -327,5 +354,8 @@
 
         formatter = pkgs.nixfmt;
       }
-    );
+    )
+    // {
+      nixosModules.ddd-server = import ./nix/server.nix { inherit self; };
+    };
 }

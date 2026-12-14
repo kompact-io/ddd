@@ -3,7 +3,9 @@
 //! from inside an async runtime (spawn a thread).
 
 use std::io::Read;
+use std::time::Duration;
 
+use crate::build_info;
 use crate::patterns::{Operation, Step};
 use crate::proto::{Method, Request, Response};
 
@@ -33,7 +35,9 @@ impl Http {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         Ok(Http {
-            client: reqwest::blocking::Client::builder().build()?,
+            client: reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
             base: base.trim_end_matches('/').into(),
             max_body: MAX_BODY,
         })
@@ -53,27 +57,19 @@ impl Http {
         for (name, value) in req.headers {
             builder = builder.header(name, value);
         }
-        let resp = builder.send()?;
-        let too_large = || format!("response body over {} bytes", self.max_body).into();
-        if !head && resp.content_length().is_some_and(|n| n > self.max_body) {
-            return Err(too_large());
-        }
-        let status = resp.status().as_u16();
-        let headers = resp
-            .headers()
-            .iter()
-            .filter_map(|(n, v)| Some((n.as_str().into(), v.to_str().ok()?.into())))
-            .collect();
-        let mut body = Vec::new();
-        resp.take(self.max_body + 1).read_to_end(&mut body)?;
-        if body.len() as u64 > self.max_body {
-            return Err(too_large());
-        }
-        Ok(Response {
-            status,
-            headers,
-            body,
-        })
+        read_response(builder.send()?, head, self.max_body)
+    }
+
+    /// Fetch operational build metadata, independently of protocol capabilities.
+    pub fn info(&self) -> Result<Response, BoxError> {
+        let url = format!("{}{}", self.base, build_info::PATH);
+        let resp = self
+            .client
+            .get(url)
+            .header("cache-control", "no-cache")
+            .timeout(Duration::from_secs(10))
+            .send()?;
+        read_response(resp, false, build_info::MAX_BODY as u64)
     }
 
     /// Run a pattern operation to the end.
@@ -86,4 +82,32 @@ impl Http {
             }
         }
     }
+}
+
+fn read_response(
+    resp: reqwest::blocking::Response,
+    head: bool,
+    max_body: u64,
+) -> Result<Response, BoxError> {
+    let too_large = || format!("response body over {max_body} bytes").into();
+    if !head && resp.content_length().is_some_and(|n| n > max_body) {
+        return Err(too_large());
+    }
+    let status = resp.status().as_u16();
+    let headers = resp
+        .headers()
+        .iter()
+        .filter_map(|(n, v)| Some((n.as_str().into(), v.to_str().ok()?.into())))
+        .collect();
+    let mut body = Vec::new();
+    resp.take(max_body.saturating_add(1))
+        .read_to_end(&mut body)?;
+    if body.len() as u64 > max_body {
+        return Err(too_large());
+    }
+    Ok(Response {
+        status,
+        headers,
+        body,
+    })
 }

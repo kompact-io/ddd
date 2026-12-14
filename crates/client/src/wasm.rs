@@ -26,9 +26,11 @@ use ddd_dto::Capabilities;
 use js_sys::Array;
 use wasm_bindgen::prelude::*;
 
-use crate::patterns::capability::Seed;
-use crate::patterns::chat::{self, Missing};
+use crate::build_info::{self, Build};
+use crate::patterns::capability::{ReadCap, Seed, WriteCap};
+use crate::patterns::chat::{self, Body, ChatCert, Missing};
 use crate::patterns::identity::Id;
+use crate::patterns::read_sharing::{self, Link};
 use crate::patterns::{Error, Operation, Step};
 use crate::proto;
 
@@ -154,6 +156,151 @@ pub fn read_caps(status: u16, headers: JsValue, body: Vec<u8>) -> JsResult<Caps>
     Ok(Caps(proto::read_caps(&response(status, &headers, body)?)?))
 }
 
+/// Operational diagnostics, not used to decide whether to communicate.
+#[wasm_bindgen(getter_with_clone)]
+pub struct BuildCheck {
+    /// Server version, if it differs.
+    #[wasm_bindgen(js_name = differentVersion)]
+    pub different_version: Option<String>,
+    /// Server revision, if it differs and both revisions are known.
+    #[wasm_bindgen(js_name = differentRevision)]
+    pub different_revision: Option<String>,
+    /// Whether both revisions could be compared.
+    #[wasm_bindgen(js_name = revisionVerified)]
+    pub revision_verified: bool,
+}
+
+#[wasm_bindgen]
+impl BuildCheck {
+    /// Append this path to the server base URL.
+    pub fn path() -> String {
+        build_info::PATH.into()
+    }
+
+    /// Cap the response body independently of protocol limits.
+    #[wasm_bindgen(js_name = maxBody)]
+    pub fn max_body() -> usize {
+        build_info::MAX_BODY
+    }
+
+    /// Compare a server response with the build metadata from the app.
+    pub fn read(
+        local_version: &str,
+        local_revision: &str,
+        status: u16,
+        content_type: &str,
+        body: &[u8],
+    ) -> JsResult<BuildCheck> {
+        let remote = build_info::read(status, content_type, body)
+            .ok_or_else(|| JsError::new("build info unavailable"))?;
+        let local = Build {
+            version: local_version,
+            revision: local_revision,
+        };
+        let compared = build_info::compare(local, remote);
+        Ok(BuildCheck {
+            different_version: compared.version.map(|(_, server)| server.into()),
+            different_revision: compared.revision.map(|(_, server)| server.into()),
+            revision_verified: compared.revision_verified,
+        })
+    }
+}
+
+/// A share code, as a URI or bare cap.
+#[wasm_bindgen]
+pub struct ReadLink(Link);
+
+#[wasm_bindgen]
+impl ReadLink {
+    #[wasm_bindgen(constructor)]
+    pub fn new(code: &str) -> JsResult<ReadLink> {
+        Ok(ReadLink(code.trim().parse()?))
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn server(&self) -> Option<String> {
+        self.0.server().map(Into::into)
+    }
+
+    pub fn fetch(&self, caps: &Caps, now: f64) -> JsResult<ShareFetch> {
+        Ok(ShareFetch {
+            op: Some(read_sharing::Fetch::new(
+                self.0.cap.clone(),
+                caps.0,
+                secs(now)?,
+            )),
+            result: None,
+        })
+    }
+}
+
+#[wasm_bindgen]
+pub struct ShareFetch {
+    op: Option<read_sharing::Fetch>,
+    result: Option<Option<Vec<u8>>>,
+}
+
+#[wasm_bindgen]
+impl ShareFetch {
+    pub fn request(&self) -> Option<Request> {
+        self.op.as_ref().map(|op| request(op.request()))
+    }
+
+    pub fn read(&mut self, status: u16, headers: JsValue, body: Vec<u8>) -> JsResult<()> {
+        step(&mut self.op, &mut self.result, status, &headers, body)
+    }
+
+    /// `undefined` for a missing share.
+    pub fn result(&self) -> Option<Vec<u8>> {
+        self.result.clone().flatten()
+    }
+}
+
+#[wasm_bindgen]
+pub struct SharePublish {
+    op: Option<read_sharing::Publish>,
+    cap: Option<ReadCap>,
+}
+
+#[wasm_bindgen]
+impl SharePublish {
+    /// 32-byte signing key, 32-byte seed, then two 24-byte nonces, all
+    /// fresh random bytes.
+    #[wasm_bindgen(constructor)]
+    pub fn new(caps: &Caps, plaintext: &[u8], now: f64, randomness: &[u8]) -> JsResult<Self> {
+        let random = bytes::<112>(randomness, "share randomness")?;
+        let cap = WriteCap {
+            key: SigningKey::from_bytes(&bytes(&random[..32], "key")?),
+            seed: Seed(bytes(&random[32..64], "seed")?),
+        };
+        let nonces = [
+            bytes(&random[64..88], "nonce1")?,
+            bytes(&random[88..], "nonce2")?,
+        ];
+        let op = read_sharing::Publish::new(cap, caps.0, plaintext, secs(now)?, nonces)?;
+        Ok(Self {
+            op: Some(op),
+            cap: None,
+        })
+    }
+
+    pub fn request(&self) -> Option<Request> {
+        self.op.as_ref().map(|op| request(op.request()))
+    }
+
+    pub fn read(&mut self, status: u16, headers: JsValue, body: Vec<u8>) -> JsResult<()> {
+        step(&mut self.op, &mut self.cap, status, &headers, body)
+    }
+
+    pub fn code(&self, server: Option<String>, hint: Option<String>) -> JsResult<String> {
+        let cap = self
+            .cap
+            .clone()
+            .ok_or_else(|| JsError::new("share not published"))?;
+        Ok(Link::new(cap, server, hint)?.to_string())
+    }
+}
+
 /// One step of an operation: on `Done`, keep its output.
 fn step<O: Operation>(
     op: &mut Option<O>,
@@ -200,7 +347,9 @@ pub struct Message {
     /// The sender's clock, Unix seconds: their claim, unchecked.
     pub time: f64,
     /// UTF-8 Markdown, decoded lossily.
-    pub text: String,
+    pub text: Option<String>,
+    /// An introduction, already verified for this chat, not accepted.
+    pub intro: Option<Member>,
 }
 
 /// What a `Fetch` of a member found (docs/pattern-chat.md "Errors"):
@@ -253,6 +402,10 @@ impl Fetch {
                 n: m.n as f64,
                 time: m.time as f64,
                 text: m.text(),
+                intro: match &m.body {
+                    Body::Text(_) => None,
+                    Body::Intro(cert) => Some(member(cert)),
+                },
             })
             .collect();
         let missing = f.missing.map(|m| match m {
@@ -274,9 +427,54 @@ impl Fetch {
 
 /// A member: their identity and their author in the chat.
 #[wasm_bindgen(getter_with_clone)]
+#[derive(Clone)]
 pub struct Member {
     pub id: String,
     pub author: String,
+    pub certificate: Vec<u8>,
+}
+
+fn member(cert: &ChatCert) -> Member {
+    Member {
+        id: b64(&cert.id),
+        author: b64(&cert.author),
+        certificate: cert.to_bytes().to_vec(),
+    }
+}
+
+fn certificate(bytes: &[u8]) -> JsResult<ChatCert> {
+    ChatCert::from_bytes(bytes).ok_or_else(|| JsError::new("not a chat certificate"))
+}
+
+/// A checked invite. Inspect it before accepting membership.
+#[wasm_bindgen]
+pub struct Invite(chat::CheckedInvite);
+
+#[wasm_bindgen]
+impl Invite {
+    #[wasm_bindgen(js_name = fromBytes)]
+    pub fn from_bytes(bytes: &[u8]) -> JsResult<Self> {
+        Ok(Self(chat::Invite::from_cbor(bytes)?))
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn inviter(&self) -> Member {
+        member(&self.0.invite.inviter)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn server(&self) -> String {
+        self.0.invite.server.clone()
+    }
+
+    #[wasm_bindgen(getter, js_name = badRoster)]
+    pub fn bad_roster(&self) -> usize {
+        self.0.bad_roster
+    }
+
+    pub fn roster(&self) -> Vec<Member> {
+        self.0.invite.roster.iter().map(member).collect()
+    }
 }
 
 /// A chat as you keep it (docs/pattern-chat.md). Store `toBytes()`; it
@@ -293,10 +491,20 @@ impl Chat {
         Ok(Chat(chat::Chat::start(&id.0, seed, server)))
     }
 
-    /// Join the chat of a setup's text, its giver the first member. Throws
-    /// if it isn't a setup or its certificate doesn't verify.
-    pub fn join(id: &Identity, setup: &str) -> JsResult<Chat> {
-        Ok(Chat(chat::Chat::join(&id.0, setup.trim().parse()?)?))
+    /// Join accepting the inviter, not the optional roster.
+    pub fn join(
+        id: &Identity,
+        invite: &Invite,
+        server: String,
+        expected: Option<String>,
+    ) -> JsResult<Chat> {
+        let expected = expected.as_deref().map(parse_author).transpose()?;
+        Ok(Chat(chat::Chat::join(
+            &id.0,
+            &invite.0.invite,
+            server,
+            expected.as_ref(),
+        )?))
     }
 
     /// From `toBytes()`, as `id` sees it.
@@ -332,25 +540,38 @@ impl Chat {
         b64(&self.0.me.author())
     }
 
-    /// Your setup's text, to show to a new member.
-    pub fn setup(&self) -> String {
-        self.0.setup().to_string()
+    /// The bytes to publish in an invitation share.
+    #[wasm_bindgen(js_name = inviteBytes)]
+    pub fn invite_bytes(&self, roster: bool) -> Vec<u8> {
+        self.0.invite(roster).to_cbor()
     }
 
-    /// Add the giver of a setup's text. Throws if it isn't a setup, its
-    /// certificate doesn't verify, or it's for another chat or server.
-    pub fn add(&mut self, setup: &str) -> JsResult<()> {
-        Ok(self.0.add(setup.trim().parse()?)?)
+    /// The bytes to publish in a reply share.
+    #[wasm_bindgen(js_name = replyBytes)]
+    pub fn reply_bytes(&self) -> Vec<u8> {
+        self.0.cert.to_bytes().to_vec()
+    }
+
+    #[wasm_bindgen(js_name = acceptInvite)]
+    pub fn accept_invite(&mut self, invite: &Invite, expected: Option<String>) -> JsResult<bool> {
+        let expected = expected.as_deref().map(parse_author).transpose()?;
+        Ok(self.0.accept_inviter(&invite.0.invite, expected.as_ref())?)
+    }
+
+    #[wasm_bindgen(js_name = checkMember)]
+    pub fn check_member(&self, bytes: &[u8]) -> JsResult<Member> {
+        let cert = certificate(bytes)?;
+        self.0.check_member(&cert)?;
+        Ok(member(&cert))
+    }
+
+    pub fn accept(&mut self, bytes: &[u8]) -> JsResult<bool> {
+        Ok(self.0.accept(certificate(bytes)?)?)
     }
 
     /// Everyone else, in the order added.
     pub fn members(&self) -> Vec<Member> {
-        (self.0.members.iter())
-            .map(|m| Member {
-                id: b64(&m.cert.id),
-                author: b64(&m.cert.author),
-            })
-            .collect()
+        self.0.members.iter().map(|m| member(&m.cert)).collect()
     }
 
     /// Send `text` (Markdown) at `now`; `nonce1` and `nonce2` are 24
@@ -366,6 +587,30 @@ impl Chat {
         let nonces = [bytes(nonce1, "nonce1")?, bytes(nonce2, "nonce2")?];
         Ok(Sending {
             op: Some(self.0.send(caps.0, text, secs(now)?, nonces)?),
+            sent: None,
+        })
+    }
+
+    /// Publish an introduction for a member you have accepted.
+    pub fn introduce(
+        &self,
+        author: &str,
+        caps: &Caps,
+        now: f64,
+        nonce1: &[u8],
+        nonce2: &[u8],
+    ) -> JsResult<Sending> {
+        let cert = self
+            .0
+            .member(&parse_author(author)?)
+            .ok_or_else(|| JsError::new("not a member"))?
+            .cert;
+        let nonces = [bytes(nonce1, "nonce1")?, bytes(nonce2, "nonce2")?];
+        Ok(Sending {
+            op: Some(
+                self.0
+                    .send_body(caps.0, Body::intro(cert), secs(now)?, nonces)?,
+            ),
             sent: None,
         })
     }

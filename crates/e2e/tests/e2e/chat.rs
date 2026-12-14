@@ -3,9 +3,12 @@
 //! client and server where the server itself won't misbehave.
 
 use ddd_client::http::Http;
-use ddd_client::patterns::capability::{ReadCap, Seed};
-use ddd_client::patterns::chat::{Chat, Fetch, Fetched, Message, Missing, Sending};
+use ddd_client::patterns::capability::{ReadCap, Seed, WriteCap};
+use ddd_client::patterns::chat::{
+    Body, Chat, ChatCert, Fetch, Fetched, Invite, Message, Missing, Sending,
+};
 use ddd_client::patterns::identity::Id;
+use ddd_client::patterns::read_sharing::{self, Link};
 use ddd_client::patterns::{Error, Operation, Step, pointer};
 use ddd_client::proto::{self, Method, Request, Response};
 
@@ -68,7 +71,7 @@ impl Client {
 }
 
 fn texts(f: &Fetched) -> Vec<String> {
-    f.messages.iter().map(|m| m.text()).collect()
+    f.messages.iter().filter_map(Message::text).collect()
 }
 
 /// Run `op`, passing each response through `via` first.
@@ -100,14 +103,12 @@ fn is_blob(req: &Request) -> bool {
     req.method == Method::Get && req.path.starts_with("/ddd/v1/b/")
 }
 
-/// Alice and Bob, each with the other as a member, as after swapping
-/// setups as text.
+/// Alice and Bob, each with the other as an accepted member.
 fn pair(s: &Server) -> (Id, Client, Id, Client) {
     let (alice, bob) = (Id { key: key(1) }, Id { key: key(2) });
     let mut a = Client::new(Chat::start(&alice, Seed([7; 32]), s.base.clone()));
-    let b = Client::new(Chat::join(&bob, a.chat.setup().to_string().parse().unwrap()).unwrap());
-    let bob_setup = b.chat.setup().to_string().parse().unwrap();
-    a.chat.add(bob_setup).unwrap();
+    let b = Client::new(Chat::join(&bob, &a.chat.invite(false), s.base.clone(), None).unwrap());
+    a.chat.accept(b.chat.cert).unwrap();
     (alice, a, bob, b)
 }
 
@@ -141,7 +142,7 @@ fn two_members_chat() {
         a.chat.me.clone(),
         caps(),
         a.chat.sent,
-        b"caf\xc3".into(),
+        Body::Text(b"caf\xc3".into()),
         s.now(),
         [nonce(), nonce()],
     );
@@ -210,13 +211,15 @@ fn missed_expired_and_restarted() {
     assert_eq!(b.receive(&s), ["m6"]);
 
     // Alice loses her state; her ref is still there, and gives `n` back.
-    let mut a = Client::new(Chat::join(&alice, b.chat.setup()).unwrap());
+    let mut a =
+        Client::new(Chat::join(&alice, &b.chat.invite(false), s.base.clone(), None).unwrap());
     assert_eq!(a.send(&s, "m7"), 7);
     assert_eq!(b.receive(&s), ["m7"]);
     // Lost again, after her ref expired: she begins at 0, later, and Bob
     // is told she restarted.
     s.set_now(T0 + 4000);
-    let mut a = Client::new(Chat::join(&alice, b.chat.setup()).unwrap());
+    let mut a =
+        Client::new(Chat::join(&alice, &b.chat.invite(false), s.base.clone(), None).unwrap());
     assert_eq!(a.send(&s, "again"), 0);
     a.send(&s, "and again");
     let f = b.fetch(&s, 100);
@@ -329,7 +332,7 @@ fn bad_data() {
         n: 2,
         time: s.now(),
         prev: Some(ddd_core::Digest::of(b"not a message")),
-        text: b"m2".into(),
+        body: Body::Text(b"m2".into()),
     };
     let op = pointer::set(cap, caps(), m.seal(&a.chat.me, nonce()), s.now(), nonce());
     s.http.run(op).unwrap();
@@ -337,6 +340,205 @@ fn bad_data() {
     assert_eq!((texts(&f), f.bad), (vec!["m2".into()], Some(Error::Open)));
     assert_eq!(b.held_n(), Some(2));
     assert!(b.receive(&s).is_empty());
+}
+
+fn share(server: &Server, bytes: &[u8], k: u8) -> ReadCap {
+    let cap = WriteCap {
+        key: key(k),
+        seed: Seed([k + 1; 32]),
+    };
+    server
+        .http
+        .run(
+            read_sharing::Publish::new(cap, caps(), bytes, server.now(), [nonce(), nonce()])
+                .unwrap(),
+        )
+        .unwrap()
+}
+
+#[test]
+fn invite_reply_and_explicit_intro() {
+    let s = Server::start();
+    let sharing = Server::start();
+    let (_, mut a, _, mut b) = pair(&s);
+    let charlie = Id { key: key(3) };
+    let invite = a.chat.invite(true);
+    let cap = share(&sharing, &invite.to_cbor(), 31);
+    let link = Link::new(
+        cap,
+        Some(sharing.base.clone()),
+        Some("not-an-invite".into()),
+    )
+    .unwrap();
+    let link: Link = link.to_string().parse().unwrap();
+    assert_eq!(link.server(), Some(sharing.base.as_str()));
+    let fetch = |server: &Server, cap| {
+        server
+            .http
+            .run(read_sharing::Fetch::new(cap, caps(), server.now()))
+            .unwrap()
+    };
+    assert_eq!(fetch(&s, link.cap.clone()), None); // not the chat server
+    let checked = Invite::from_cbor(&fetch(&sharing, link.cap).unwrap()).unwrap();
+    assert_eq!(checked.invite, invite);
+    assert_eq!(checked.invite.roster, [b.chat.cert]);
+    let mut c = Client::new(
+        Chat::join(
+            &charlie,
+            &checked.invite,
+            s.base.clone(),
+            Some(&a.chat.cert.id),
+        )
+        .unwrap(),
+    );
+    assert_eq!(c.chat.members.len(), 1); // roster is optional, never applied here
+    assert!(
+        c.chat
+            .fetch(&b.chat.cert.author, caps(), s.now(), 10)
+            .is_none()
+    );
+
+    let bare = share(&sharing, &c.chat.cert.to_bytes(), 32).to_base64();
+    let reply = fetch(&sharing, bare.parse::<Link>().unwrap().cap).unwrap();
+    assert_eq!(reply.len(), 192);
+    let reply = ChatCert::from_bytes(&reply).unwrap();
+    assert!(a.chat.check_member(&reply).unwrap());
+    assert!(a.chat.member(&reply.author).is_none());
+    a.chat.accept(reply).unwrap();
+    let sent = a
+        .http
+        .run(
+            a.chat
+                .send_body(caps(), Body::intro(reply), s.now(), [nonce(), nonce()])
+                .unwrap(),
+        )
+        .unwrap();
+    a.chat.record_sent(&sent);
+
+    c.send(&s, "hello from Charlie");
+    let got = b.fetch(&s, 100);
+    assert_eq!(got.messages[0].body, Body::intro(reply));
+    assert!(b.chat.fetch(&reply.author, caps(), s.now(), 10).is_none());
+    assert_eq!(b.chat.members.len(), 1); // reading/recording never accepts
+    b.chat.accept(reply).unwrap();
+    let got = b
+        .http
+        .run(b.chat.fetch(&reply.author, caps(), s.now(), 10).unwrap())
+        .unwrap();
+    assert_eq!(texts(&got), ["hello from Charlie"]);
+}
+
+#[test]
+fn bad_intro_at_target_and_further_back() {
+    let s = Server::start();
+    let (_, mut a, _, mut b) = pair(&s);
+    a.send(&s, "held");
+    b.receive(&s);
+    let held = b.chat.members[0].held;
+    let wrong = Chat::start(&Id { key: key(3) }, Seed([8; 32]), s.base.clone()).cert;
+    let valid = Chat::start(&Id { key: key(3) }, a.chat.me.seed.clone(), s.base.clone()).cert;
+    let mut bytes = valid.to_bytes();
+    bytes[191] ^= 1;
+    let bad = ChatCert::from_bytes(&bytes).unwrap();
+    let put = |m: Message| {
+        let sealed = m.seal(&a.chat.me, nonce());
+        let digest = ddd_core::Digest::of(&sealed);
+        s.http
+            .run(pointer::set(
+                a.chat.me.clone(),
+                caps(),
+                sealed,
+                s.now(),
+                nonce(),
+            ))
+            .unwrap();
+        digest
+    };
+    let mut bad_digest = None;
+    for cert in [wrong, bad] {
+        bad_digest = Some(put(Message {
+            n: 1,
+            time: s.now(),
+            prev: held.map(|h| h.digest),
+            body: Body::intro(cert),
+        }));
+        let got = b.fetch(&s, 100);
+        assert_eq!(got.bad, Some(Error::Open));
+        assert!(got.messages.is_empty());
+        assert_eq!(got.newest, held);
+    }
+    put(Message {
+        n: 2,
+        time: s.now(),
+        prev: bad_digest,
+        body: Body::Text(b"checked".into()),
+    });
+    let got = b.fetch(&s, 100);
+    assert_eq!(got.bad, Some(Error::Open));
+    assert_eq!(texts(&got), ["checked"]);
+    assert_eq!(b.held_n(), Some(2));
+    assert_eq!(b.chat.members.len(), 1);
+}
+
+#[test]
+fn share_missing_and_bad_data() {
+    let s = Server::start();
+    let cap = share(&s, b"share", 39);
+    let fetch = || read_sharing::Fetch::new(cap.clone(), caps(), s.now());
+    let absent = || Response {
+        status: 404,
+        ..Response::default()
+    };
+    for blob in [false, true] {
+        assert_eq!(
+            run_via(&s.http, fetch(), |req, resp| {
+                if is_blob(req) == blob { absent() } else { resp }
+            }),
+            Ok(None)
+        );
+        assert!(
+            run_via(&s.http, fetch(), |req, mut resp| {
+                if is_blob(req) == blob {
+                    resp.body[0] ^= 1;
+                }
+                resp
+            })
+            .unwrap_err()
+            .is_bad()
+        );
+    }
+    let r = s.get_ref(&cap.key).unwrap().unwrap();
+    assert_eq!(r.seq, 0);
+    assert_eq!(
+        s.http
+            .run(read_sharing::Fetch::new(cap.clone(), caps(), r.expire_at))
+            .unwrap(),
+        None
+    );
+    // A correctly signed pointer and matching digest aren't enough: the
+    // target still has to be sealed with the read cap.
+    let write = WriteCap {
+        key: key(40),
+        seed: Seed([41; 32]),
+    };
+    let cap = ReadCap::from(&write);
+    s.http
+        .run(pointer::set(
+            write,
+            caps(),
+            b"not sealed".into(),
+            s.now(),
+            nonce(),
+        ))
+        .unwrap();
+    assert_eq!(
+        run_via(
+            &s.http,
+            read_sharing::Fetch::new(cap, caps(), s.now()),
+            |_, r| r
+        ),
+        Err(Error::Open)
+    );
 }
 
 /// An old ref of yours replayed while sending: `n` doesn't go down.
@@ -382,7 +584,8 @@ fn send_after_replay() {
 fn two_devices() {
     let s = Server::start();
     let (alice, mut a, _, mut b) = pair(&s);
-    let mut a2 = Client::new(Chat::join(&alice, b.chat.setup()).unwrap());
+    let mut a2 =
+        Client::new(Chat::join(&alice, &b.chat.invite(false), s.base.clone(), None).unwrap());
     assert_eq!(a2.chat.me.author(), a.chat.me.author());
     assert_eq!(a.send(&s, "laptop"), 0);
     assert_eq!(a2.send(&s, "phone"), 1);

@@ -30,7 +30,7 @@ export function routeFromHash(hash) {
       ? params.get("mode") === "return" ? "return" : "add"
       : params.get("invite");
     const withId = identifier(params.get("with"));
-    if ((invite === "add" || invite === "return") && (!params.has("with") || (withId && invite === "add"))) {
+    if (["add", "check", "return"].includes(invite) && (!params.has("with") || (withId && invite !== "return"))) {
       return { view: "chat-settings", key, invite, withId };
     }
     return { view: "chat-settings", key };
@@ -58,7 +58,7 @@ export function availableRoute(route, chats, contacts) {
   if (route.key) {
     const chat = chats.find((c) => c.key === route.key);
     if (!chat) return { view: "chats" };
-    if (route.invite && (chat.archived || !chat.setup)) {
+    if (route.invite && (chat.archived || !chat.writable)) {
       return { view: "chat-settings", key: chat.key };
     }
   }

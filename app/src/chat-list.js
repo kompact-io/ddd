@@ -11,6 +11,6 @@ export function chatRows(chats) {
       last = entry;
       activity = Math.max(activity, entry.rx);
     }
-    return { chat, activity, last, preview: last ? textPreview(last.text) : "" };
+    return { chat, activity, last, preview: last?.intro ? "Member introduction" : last ? textPreview(last.text) : "" };
   }).sort((a, b) => b.activity - a.activity || a.chat.name.localeCompare(b.chat.name));
 }

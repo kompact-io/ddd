@@ -22,9 +22,10 @@ pointer = ["capability"]
 feed = ["pointer", "dep:minicbor"]
 # docs/pattern-identity.md: identities, derived authors, certificates.
 identity = ["capability"]
-# docs/pattern-chat.md: members' messages under a shared seed, behind
-# pointers; setups as text; chat state as CBOR bytes.
-chat = ["identity", "pointer", "dep:minicbor", "dep:data-encoding"]
+# docs/pattern-read-sharing.md: read caps and one-shot sealed shares.
+read-sharing = ["pointer", "dep:data-encoding", "dep:fluent-uri"]
+# docs/pattern-chat.md: messages, membership and invitations.
+chat = ["identity", "pointer", "read-sharing", "dep:minicbor"]
 # The blocking reqwest transport (`http`), over every pattern, and the
 # `ddd` binary.
 cli = [
@@ -52,6 +53,7 @@ ddd-dto.workspace = true
 chacha20poly1305 = { workspace = true, optional = true }
 minicbor = { workspace = true, optional = true }
 data-encoding = { workspace = true, optional = true }
+fluent-uri = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }

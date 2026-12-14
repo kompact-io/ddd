@@ -8,8 +8,9 @@
 //! - [`feed`] (on `pointer`): a chain of entries; appending and reading.
 //! - [`identity`] (on `capability`): identities, their derived authors,
 //!   and certificates.
-//! - [`chat`] (on `identity` and `pointer`): members' messages under a
-//!   shared seed, and the setups members exchange.
+//! - [`read_sharing`] (on `pointer`): read caps and one-shot sealed shares.
+//! - [`chat`] (on `identity`, `pointer` and `read-sharing`): messages under
+//!   a shared seed, invitations and local membership.
 //!
 //! Operations that take more than one request are sans-IO state machines
 //! ([`Operation`]): send [`Operation::request`], pass the response to
@@ -27,6 +28,8 @@ pub mod feed;
 pub mod identity;
 #[cfg(feature = "pointer")]
 pub mod pointer;
+#[cfg(feature = "read-sharing")]
+pub mod read_sharing;
 
 #[cfg(feature = "pointer")]
 pub use op::{Error, Operation, Step};

@@ -1,8 +1,8 @@
 //! DDD HTTP service: the protocol (`docs/protocol.md`) on axum, blobs and
 //! refs in redb (`db`).
 //!
-//! One handler serves every path: [`Route::parse`] picks the route, and any
-//! error becomes its status from the Errors table with a plain-text body.
+//! One handler serves protocol paths: [`Route::parse`] picks the route, and
+//! any error becomes its status from the Errors table with a plain-text body.
 //! The server runs exactly the checks the protocol lists, in its order.
 //! Expired objects are `404` as soon as they expire; [`App::sweep`]
 //! deletes them later.
@@ -22,6 +22,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use ddd_core::{DecodeError, Digest, REF_LEN, Ref, refs};
 use ddd_dto::header::{self, HeaderError, Precondition};
 use ddd_dto::{Capabilities, Error, Route};
@@ -30,6 +31,15 @@ use tower_http::cors::{Any, CorsLayer};
 
 mod db;
 use db::Db;
+
+/// The server's Cargo package version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The full Git revision supplied at build time, or `unknown`.
+pub const REVISION: &str = match option_env!("DDD_GIT_REF") {
+    Some(revision) => revision,
+    None => "unknown",
+};
 
 /// The current time, in Unix seconds.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -94,15 +104,21 @@ impl IntoResponse for Fail {
 type Result<T, E = Fail> = std::result::Result<T, E>;
 
 impl App {
-    /// A service on `db` (tables are created if missing), enforcing and
-    /// advertising `caps`. Refuses a maximum blob lifetime shorter than the
-    /// maximum ref lifetime.
-    pub fn new(db: Database, caps: Capabilities, now: Clock) -> Result<App, String> {
+    /// Check the advertised limits without opening the database.
+    pub fn validate_capabilities(caps: &Capabilities) -> Result<(), String> {
         if caps.max_blob_lifetime < caps.max_ref_lifetime {
             return Err(
                 "the maximum blob lifetime must be at least the maximum ref lifetime".into(),
             );
         }
+        Ok(())
+    }
+
+    /// A service on `db` (tables are created if missing), enforcing and
+    /// advertising `caps`. Refuses a maximum blob lifetime shorter than the
+    /// maximum ref lifetime.
+    pub fn new(db: Database, caps: Capabilities, now: Clock) -> Result<App, String> {
+        Self::validate_capabilities(&caps)?;
         Ok(App {
             db: Arc::new(Db::new(db).map_err(|e| e.to_string())?),
             caps: Arc::new(caps),
@@ -110,7 +126,7 @@ impl App {
         })
     }
 
-    /// The axum router: every path goes to one handler, behind CORS.
+    /// The operational and protocol routes, behind CORS.
     pub fn router(self) -> Router {
         let name = HeaderName::from_static;
         let cors = CorsLayer::new()
@@ -126,7 +142,11 @@ impl App {
                 .map(name),
             )
             .expose_headers([header::ETAG, header::EXPIRES].map(name));
-        Router::new().fallback(handle).with_state(self).layer(cors)
+        Router::new()
+            .route("/info", get(info))
+            .fallback(handle)
+            .with_state(self)
+            .layer(cors)
     }
 
     /// Delete every blob and ref expired at `now`.
@@ -150,7 +170,21 @@ impl App {
     }
 }
 
-/// Every route. axum sets `Content-Length` from the body and strips the
+/// `GET /info` returns `200` with operational metadata (not part of DDD):
+/// an `application/cbor` definite-length array of two text strings
+/// `[version, revision]`. `Cache-Control: no-store` keeps rollout checks fresh.
+async fn info() -> impl IntoResponse {
+    let body = minicbor::to_vec((VERSION, REVISION)).expect("writing to a Vec doesn't fail");
+    (
+        [
+            (header::CONTENT_TYPE, "application/cbor"),
+            ("cache-control", "no-store"),
+        ],
+        body,
+    )
+}
+
+/// Every protocol route. axum sets `Content-Length` from the body and strips the
 /// body for `HEAD`.
 async fn handle(
     State(app): State<App>,

@@ -55,16 +55,16 @@ async function copy() {
   <div class="stack">
     <div class="actions code-actions">
       <slot name="heading" />
-      <IconButton :icon="visible ? 'dismiss' : 'qr'" :label="visible ? 'Hide' : 'QR'"
+      <IconButton icon="copy" label="Copy" :aria-label="`Copy ${label.toLowerCase()}`" @click="copy" />
+      <IconButton :icon="visible ? 'dismiss' : 'qr'" :label="visible ? 'Hide QR' : 'Show QR'"
         :aria-expanded="visible" :aria-label="visible ? 'Hide QR code' : 'Show QR code'" @click="visible = !visible" />
-      <IconButton icon="copy" label="Copy" aria-label="Copy code" @click="copy" />
-      <IconButton :icon="textVisible ? 'dismiss' : 'text'" :label="textVisible ? 'Hide' : 'Text'"
-        :aria-expanded="textVisible" :aria-label="textVisible ? 'Hide code text' : 'Show code text'" @click="textVisible = !textVisible" />
+      <IconButton :icon="textVisible ? 'dismiss' : 'text'" :label="textVisible ? 'Hide text' : 'Show text'"
+        :aria-expanded="textVisible" @click="textVisible = !textVisible" />
     </div>
     <slot />
     <img v-if="qr" class="qr" :src="qr" :alt="`${label} QR code`" />
-    <p v-else-if="visible" class="input-error">This code won’t fit in a QR. Use Copy or Text.</p>
+    <p v-else-if="visible" class="input-error">This won’t fit in a QR code. Use Copy or Show text.</p>
     <p v-if="textVisible && copyFailed" class="muted" role="status">The browser couldn’t copy automatically. Copy the selected text instead.</p>
-    <pre v-if="textVisible" ref="codeText" class="setup-code" tabindex="0" :aria-label="label" @focus="selectCode"><code>{{ value }}</code></pre>
+    <pre v-if="textVisible" ref="codeText" class="share-code" tabindex="0" :aria-label="label" @focus="selectCode"><code>{{ value }}</code></pre>
   </div>
 </template>

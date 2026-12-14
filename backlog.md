@@ -18,22 +18,23 @@ deployed.
 
 For the user.
 
-- **Certificates: transferable or deniable?** Today a certificate proves
-  to anyone which identity is behind an author.
+- **Certificates: transferable or deniable?** Anyone with a generic
+  certificate can verify the identity–author binding. A chat certificate
+  also requires the chat ID, which a verifier could pass on.
 - **Authors: derived or random?** Derived from the identity and a seed,
   nothing is stored per chat; random, a leaked identity key can't write as
   its authors.
 - **Blob size before fetching.** A pointer holds only a digest; per-byte
   pricing needs a blob `HEAD` first.
 - **Size limits.** Is 32 KiB right for blobs?
-- A text form for read caps and write caps.
+- A text form for write caps. Read-cap forms are specified in Linking.
 
 ## Follow-ups
 
 **Chat**
 
 - One server per chat is a single point of failure (no service
-  guarantee). Later: a `Setup` listing several servers.
+  guarantee). Later: support several chat servers as routing hints.
 - If your own ref is bad, sending stops; best effort could send from
   `sent`.
 - Clients trust the server's limits (a lie only causes missing data).
@@ -41,13 +42,14 @@ For the user.
 
 **CLI**
 
-- Setups as arguments land in shell history and `ps`: read them from
-  stdin or a file.
+- Invite and reply caps passed as arguments can appear in shell history
+  and `ps`: add stdin or file input.
 - No list or remove for chats.
 - `cargo test -p ddd-e2e` alone needs `DDD_BIN` or a prior build.
 
 **App**
 
+- Test invite and reply QR scanning on two physical phones.
 - Download the local Events log as JSON Lines (`.jsonl`). Export only the
   existing event timestamps and codes, never message text, chat codes,
   server URLs, keys, or raw errors.
@@ -68,6 +70,9 @@ For the user.
 
 - An expiry index for the sweeper instead of full scans.
 - Request logging.
+- Config file as JSON by default instead of TOML, loaded with `figment`
+  (flags, env, file, defaults) instead of the hand-written merge. Figment
+  ignores a missing file: keep failing on one.
 
 **Tests and build**
 
@@ -152,10 +157,10 @@ none changes behaviour.
   (a ref naming a sealed digest), *chain* (items naming the previous by
   digest, walked back to a known one; a counter makes gaps countable),
   *split* (content over several blobs; ERIS), *derive* (an author from an
-  identity and a seed), *handshake* (setups exchanged in person). A
-  pattern would fix its own flat format and cite mechanisms for
-  behaviour. Extract them once chat, feed and an ERIS file exist to
-  generalise from.
+  identity and a seed), *handshake* (invite and reply caps exchanged
+  out of band). A pattern would fix its own flat format and cite
+  mechanisms for behaviour. Extract them once chat, feed and an ERIS
+  file exist to generalise from.
 - **Log with spot-checks:** a device writes readings as a feed and, every
   *N* writes, fetches a random recent entry back; a missing one shows the
   store isn't keeping what it's paid for. A pattern to write.

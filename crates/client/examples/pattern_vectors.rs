@@ -9,11 +9,15 @@
 
 use data_encoding::HEXLOWER;
 use ddd_client::patterns::capability::{KEY_LABEL, NONCE_LEN, ReadCap, Seed, WriteCap};
-use ddd_client::patterns::chat::{Chat, Message};
+use ddd_client::patterns::chat::{Body, Chat, Message, chat_id};
 use ddd_client::patterns::feed::Entry;
 use ddd_client::patterns::identity::{CERT_LABEL, Cert, Id};
 use ddd_client::patterns::pointer::Pointer;
+use ddd_client::patterns::read_sharing::{Link, Publish};
+use ddd_client::patterns::{Operation, Step};
+use ddd_client::proto::Response;
 use ddd_core::{Digest, RefSigned, Signature, SigningKey, hash};
+use ddd_dto::Capabilities;
 use serde_json::{Value as Json, json};
 
 /// Signing key seeds of RFC 8032 §7.1 TEST 1 and TEST 2, as in
@@ -248,53 +252,130 @@ fn cert_rejects() -> Json {
         .collect()
 }
 
-fn setups() -> Json {
+fn invites() -> Json {
     let cases = [
         (KEYS[0], 0x20, "https://ddd.example"),
         (KEYS[1], 0x60, "http://127.0.0.1:8080/ddd"),
     ];
     (cases.into_iter())
-        .map(|(key, seed, server)| {
+        .enumerate()
+        .map(|(i, (key, seed, server))| {
             let id = Id {
                 key: cap(key, 0).key,
             };
-            let s = Chat::start(&id, cap(key, seed).seed, server.into()).setup();
-            let text = s.to_string();
-            assert_eq!(text.parse(), Ok(s.clone()));
+            let seed = cap(key, seed).seed;
+            let mut chat = Chat::start(&id, seed.clone(), server.into());
+            let other = Id { key: cap(KEYS[1 - i], 0).key };
+            chat.accept(Chat::start(&other, seed, server.into()).cert).unwrap();
+            let invite = chat.invite(i != 0);
+            let cert = invite.inviter;
+            let chat_id = chat_id(&invite.seed);
             json!({
-                "seed": hex(&s.seed.0),
-                "cert": hex(&s.cert.to_bytes()),
+                "id_signing_key": key,
+                "seed": hex(&invite.seed.0),
+                "chat_id": hex(&chat_id),
+                "cert": hex(&cert.to_bytes()),
+                "id_signed": hex(&[b"ddd/v1/chat/cert".as_slice(), &chat_id, cert.author.as_bytes()].concat()),
+                "author_signed": hex(&[b"ddd/v1/chat/cert/author".as_slice(), &chat_id, cert.id.as_bytes(), cert.author.as_bytes(), &cert.id_sig.to_bytes()].concat()),
+                "roster": invite.roster.iter().map(|c| hex(&c.to_bytes())).collect::<Vec<_>>(),
                 "server": server,
-                "text": text,
+                "cbor": hex(&invite.to_cbor()),
             })
         })
         .collect()
 }
 
+fn shares() -> Json {
+    let w = cap(KEYS[1], 0xa0);
+    let plaintext = b"short read share";
+    let nonces = [[0x51; NONCE_LEN], [0x52; NONCE_LEN]];
+    let now = 1_800_000_000;
+    let caps = Capabilities {
+        max_blob_size: 1024,
+        max_blob_lifetime: 2000,
+        max_ref_lifetime: 1000,
+    };
+    let op = Publish::new(w.clone(), caps, plaintext, now, nonces).unwrap();
+    let blob = op.request().body;
+    let ok = Response {
+        status: 204,
+        ..Response::default()
+    };
+    let Step::Next(op) = op.read(&ok).unwrap() else {
+        panic!("needs ref")
+    };
+    let reference = op.request().body;
+    let Step::Done(cap) = op.read(&ok).unwrap() else {
+        panic!("finished")
+    };
+    let link = Link::new(
+        cap,
+        Some("http://[::1]:8080/ddd".into()),
+        Some("chat.invite".into()),
+    )
+    .unwrap();
+    let vector = with(
+        cap_json(KEYS[1], &w),
+        json!({
+            "raw": hex(&link.cap.to_raw()),
+            "cap_b64": link.cap.to_base64(),
+            "uri": link.to_string(),
+            "plaintext": hex(plaintext),
+            "nonce": hex(&nonces[0]),
+            "pointer_nonce": hex(&nonces[1]),
+            "blob": hex(&blob),
+            "ref": hex(&reference),
+            "now": now.to_string(),
+            "expire_at": (now + 940).to_string(),
+        }),
+    );
+    json!([vector])
+}
+
 /// Chat messages, sealed under an identity's author (the first `identity`
 /// vector's).
 fn messages() -> Json {
-    let cases = [
-        ("first message", 0, None, b"hello **Bob**" as &[u8]),
-        ("next message", 1, Some(Digest::of(b"one")), "λ".as_bytes()),
-        (
-            "invalid UTF-8, kept as bytes",
-            2,
-            Some(Digest::of(b"two")),
-            b"caf\xc3",
-        ),
-    ];
     let id = Id {
         key: cap(KEYS[0], 0).key,
     };
     let w = id.write_cap(cap(KEYS[0], 0x20).seed);
+    let guest = Id {
+        key: cap(KEYS[1], 0).key,
+    };
+    let intro = Chat::start(&guest, w.seed.clone(), String::new()).cert;
+    let cases = [
+        (
+            "first message",
+            0,
+            None,
+            Body::Text(b"hello **Bob**".to_vec()),
+        ),
+        (
+            "next message",
+            1,
+            Some(Digest::of(b"one")),
+            Body::Text("λ".as_bytes().into()),
+        ),
+        (
+            "invalid UTF-8, kept as bytes",
+            2,
+            Some(Digest::of(b"two")),
+            Body::Text(b"caf\xc3".to_vec()),
+        ),
+        (
+            "introduction",
+            3,
+            Some(Digest::of(b"three")),
+            Body::intro(intro),
+        ),
+    ];
     (cases.into_iter().enumerate())
-        .map(|(i, (comment, n, prev, text))| {
+        .map(|(i, (comment, n, prev, body))| {
             let m = Message {
                 n,
                 time: 1_800_000_000 + i as u64,
                 prev,
-                text: text.to_vec(),
+                body,
             };
             let nonce = [i as u8 + 20; NONCE_LEN];
             let blob = m.seal(&w, nonce);
@@ -304,7 +385,10 @@ fn messages() -> Json {
                 "n": n.to_string(),
                 "time": m.time.to_string(),
                 "prev": opt(prev),
-                "text": hex(text),
+                "body": match &m.body {
+                    Body::Text(text) => json!([0, hex(text)]),
+                    Body::Intro(cert) => json!([1, hex(&cert.to_bytes())]),
+                },
                 "cbor": hex(&m.to_cbor()),
                 "nonce": hex(&nonce),
                 "blob": hex(&blob),
@@ -327,7 +411,8 @@ pub fn generate() -> String {
         "entry_reject": entry_rejects(),
         "identity": identities(),
         "cert_reject": cert_rejects(),
-        "setup": setups(),
+        "read_share": shares(),
+        "invite": invites(),
         "message": messages(),
     });
     serde_json::to_string_pretty(&v).unwrap() + "\n"

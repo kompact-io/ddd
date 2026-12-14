@@ -4,8 +4,9 @@
 // client and server to drop or alter what the server sends.
 import { describe, expect, test, vi } from "vitest";
 import { createStore, get } from "idb-keyval";
-import { Identity } from "ddd-wasm";
+import { Chat, Identity, SharePublish, capsRequest, readCaps } from "ddd-wasm";
 import { client, MAX_POLL_SECONDS, NAME_LIMIT } from "./ddd.js";
+import { checkServerBuild } from "./server-info.js";
 
 // A server keeping what it is given, by path, without checks.
 function mock() {
@@ -25,11 +26,29 @@ function mock() {
   };
 }
 
-const backends = [["a mock server", mock, "https://ddd.example"]];
-if (process.env.DDD_SERVER) backends.push(["ddd-server", () => fetch, process.env.DDD_SERVER]);
+const backends = [["a mock server", mock, "https://ddd.example", "https://share.example"]];
+if (process.env.DDD_SERVER) backends.push(["ddd-server", () => fetch, process.env.DDD_SERVER, process.env.DDD_SHARE_SERVER]);
+
+test.skipIf(!process.env.DDD_SHARE_SERVER)("read build info from both real server endpoints", async () => {
+  expect(process.env.DDD_SERVER).not.toBe(process.env.DDD_SHARE_SERVER);
+  const status = __DDD_BUILD__.ref === "unknown" ? "unknown" : "match";
+  for (const server of [process.env.DDD_SERVER, process.env.DDD_SHARE_SERVER]) {
+    expect(await checkServerBuild(server)).toEqual({ status, differences: [], revisionVerified: status === "match" });
+  }
+});
 
 let dbs = 0;
 const fresh = (name) => `${name}-${dbs++}-${Math.random()}`;
+
+async function join(inviter, key, recipient, name) {
+  const code = await inviter.publishCode(key);
+  return recipient.acceptInvite(await recipient.previewInvite(code), name);
+}
+
+async function acceptReply(inviter, key, reply, expected) {
+  const offer = await inviter.previewReply(key, reply, undefined, expected);
+  return { ...offer, added: await inviter.acceptMember(key, offer, expected) };
+}
 
 test("polling defaults to five seconds and persists zero across tabs", async () => {
   const db = fresh("poll-cadence");
@@ -72,8 +91,8 @@ test("a chat can switch servers without changing saved messages, members, or the
   await Promise.all([alice.generateSigningKey(), bob.generateSigningKey()]);
   await alice.setServer(firstUrl);
   const ak = await alice.start("Chat", firstUrl);
-  const bk = await bob.scan((await alice.chat(ak)).setup);
-  await alice.add(ak, (await bob.chat(bk)).setup);
+  const { key: bk, reply } = await join(alice, ak, bob);
+  await acceptReply(alice, ak, reply);
   await alice.send(ak, "before");
   await bob.poll(bk);
   const before = await bob.chat(bk);
@@ -84,8 +103,13 @@ test("a chat can switch servers without changing saved messages, members, or the
   expect((await alice.chat(ak)).server).toBe(firstUrl);
   await alice.setChatServer(ak, `${secondUrl}/`, aliceId);
   expect(await alice.server()).toBe(firstUrl);
-  expect((await alice.chat(ak)).setup.endsWith(secondUrl)).toBe(true);
+  expect((await alice.chat(ak)).server).toBe(secondUrl);
   expect((await bob.chat(bk)).server).toBe(firstUrl);
+
+  const again = await alice.previewInvite(await bob.publishCode(bk));
+  expect(again.chatServer).toBe(secondUrl);
+  await alice.acceptInvite(again);
+  expect((await alice.chat(ak)).server).toBe(secondUrl);
 
   await bob.setChatServer(bk, secondUrl, await bob.id());
   const moved = await bob.chat(bk);
@@ -98,8 +122,8 @@ test("a chat can switch servers without changing saved messages, members, or the
   expect((await bob.chat(bk)).log.filter((entry) => !entry.note).map((entry) => entry.text)).toEqual(["before", "after"]);
 });
 
-describe.each(backends)("a chat on %s", (_, backend, server) => {
-  // Alice starts a chat, Bob joins with her setup, she adds him with his.
+describe.each(backends)("a chat on %s", (_, backend, server, shareServer = server) => {
+  // Alice starts a chat, Bob accepts her invite, she accepts his reply.
   // `net.tamper(path, method, response)` may replace a response.
   async function pair() {
     const base = backend();
@@ -113,8 +137,9 @@ describe.each(backends)("a chat on %s", (_, backend, server) => {
     const bob = client({ db: bobDb, fetch: net.fetch });
     await Promise.all([alice.generateSigningKey(), bob.generateSigningKey()]);
     const ak = await alice.start("lunch", server);
-    const bk = await bob.scan((await alice.chat(ak)).setup, "lunch");
-    expect(await alice.scan((await bob.chat(bk)).setup)).toBe(ak);
+    const { key: bk, reply } = await join(alice, ak, bob, "lunch");
+    expect((await alice.chat(ak)).members).toEqual([]);
+    await acceptReply(alice, ak, reply);
     const bob2 = () => client({ db: bobDb, fetch: net.fetch });
     return { net, alice, bob, ak, bk, bob2 };
   }
@@ -147,7 +172,6 @@ describe.each(backends)("a chat on %s", (_, backend, server) => {
   test("archiving is local, retains history, and blocks new exchanges until restored", async () => {
     const { net, alice, bob, ak, bk, bob2 } = await pair();
     const view = ({ members, ...chat }) => ({ ...chat, members: members.map(({ id, author }) => ({ id, author })) });
-    const aliceCode = (await alice.chat(ak)).setup;
     const id = await bob.id();
     await alice.send(ak, "keep this");
     await bob.poll(bk);
@@ -160,8 +184,8 @@ describe.each(backends)("a chat on %s", (_, backend, server) => {
     expect((await reopened.snapshot()).chats.map(view)).toEqual([{ ...before, archived: true }]);
     expect(await reopened.poll(bk)).toEqual([]);
     await expect(reopened.send(bk, "not published")).rejects.toThrow(/restore/i);
-    await expect(reopened.add(bk, aliceCode)).rejects.toThrow(/restore/i);
-    await expect(reopened.scan(aliceCode, "not a new chat")).rejects.toThrow(/restore/i);
+    await expect(reopened.publishCode(bk)).rejects.toThrow(/restore/i);
+    await expect(reopened.previewReply(bk, "unused")).rejects.toThrow(/restore/i);
     expect(requests).not.toHaveBeenCalled();
 
     await reopened.setArchived(bk, false, id);
@@ -187,7 +211,7 @@ describe.each(backends)("a chat on %s", (_, backend, server) => {
   test("last updated is local to the successfully refreshed chat and survives reopening", async () => {
     const { net, alice, bob, ak, bk, bob2 } = await pair();
     const otherAk = await alice.start("other", server);
-    const otherBk = await bob.scan((await alice.chat(otherAk)).setup);
+    const { key: otherBk } = await join(alice, otherAk, bob);
     const updated = async (key = bk) => (await bob2().chat(key)).lastUpdated;
     const start = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -266,16 +290,25 @@ describe.each(backends)("a chat on %s", (_, backend, server) => {
     expect(await notes(bob, bk)).toEqual(["missed 1 message"]);
   });
 
-  test("setups that can't be used", async () => {
-    const { alice, ak } = await pair();
-    const setup = (await alice.chat(ak)).setup;
-    await expect(alice.scan(setup)).rejects.toThrow(/your own setup/);
-    await expect(alice.scan("hello")).rejects.toThrow(/not a chat setup/);
-    const carol = client({ db: fresh("carol"), fetch: () => Promise.reject(new Error("offline")) });
+  test("missing and invalid share codes and an unreachable chat server", async () => {
+    const { net, alice, ak } = await pair();
+    const code = await alice.publishCode(ak);
+    await expect(alice.previewInvite(code)).rejects.toThrow(/your own invite/);
+    await expect(alice.previewInvite("hello")).rejects.toThrow(/not a read share code/);
+    let offline = false;
+    const carol = client({ db: fresh("carol"), fetch: (...args) => offline ? Promise.reject(new Error("offline")) : net.fetch(...args) });
     await carol.generateSigningKey();
-    const ck = await carol.scan(setup, "lunch");
-    const elsewhere = (await carol.chat(ck)).setup.replace(/:[^:]*:\/\/.*$/, ":https://elsewhere.example");
-    await expect(alice.scan(elsewhere)).rejects.toThrow(/another server/);
+    const bare = code.split(":")[3].split("?")[0];
+    await expect(carol.previewInvite(bare)).rejects.toThrow(/share server/);
+    net.tamper = (_, method) => method === "GET" ? new Response(null, { status: 404 }) : null;
+    await expect(carol.previewInvite(bare, server)).rejects.toThrow(); // capabilities absent
+    net.tamper = (path) => path.includes("/r/") ? new Response(null, { status: 404 }) : null;
+    await expect(carol.previewInvite(bare, server)).resolves.toBeNull();
+    net.tamper = () => null;
+    const offer = await carol.previewInvite(bare, server);
+    expect(await carol.chats()).toEqual([]);
+    const { key: ck } = await carol.acceptInvite(offer, "lunch");
+    offline = true;
     // A server that can't be reached: an error for the caller, nothing kept.
     expect(await carol.poll(ck)).toEqual([{ author: null, error: "offline" }]);
     await expect(carol.send(ck, "hi")).rejects.toThrow(/offline/);
@@ -283,23 +316,22 @@ describe.each(backends)("a chat on %s", (_, backend, server) => {
   });
 
   test("adding stays in the selected chat and can require the expected identity", async () => {
-    const { alice, bob, ak, bk, bob2 } = await pair();
+    const { net, alice, bob, ak, bk, bob2 } = await pair();
     const other = await alice.start("another chat", server);
-    const bobCode = (await bob.chat(bk)).setup;
-    await expect(alice.add(other, await bob.id())).rejects.toThrow(/verifying identity is not a chat setup/);
-    await expect(alice.add(other, bobCode)).rejects.toThrow(/another chat/);
+    const bobCode = await bob.publishCode(bk, undefined, { reply: true });
+    await expect(alice.previewReply(other, await bob.id())).rejects.toThrow(/not a read share code/);
+    await expect(alice.previewReply(other, bobCode)).rejects.toThrow(/certificate/);
     expect((await alice.chat(other)).members).toEqual([]);
     expect((await alice.chats()).length).toBe(2);
-    const carol = client({ db: fresh("carol") });
+    const carol = client({ db: fresh("carol"), fetch: net.fetch });
     await carol.generateSigningKey();
-    const ck = await carol.scan((await alice.chat(other)).setup);
-    const carolCode = (await carol.chat(ck)).setup;
-    await expect(alice.add(other, carolCode, await bob.id())).rejects.toThrow(/different identity/);
+    const { reply: carolCode } = await join(alice, other, carol);
+    await expect(alice.previewReply(other, carolCode, undefined, await bob.id())).rejects.toThrow(/identity doesn't match/);
     expect((await alice.chat(other)).members).toEqual([]);
 
-    await expect(alice.add(ak, bobCode, await bob.id())).resolves.toMatchObject({ added: false, id: await bob.id() });
-    const bOther = await bob2().scan((await alice.chat(other)).setup);
-    const added = await alice.add(other, (await bob.chat(bOther)).setup, await bob.id());
+    await expect(acceptReply(alice, ak, bobCode, await bob.id())).resolves.toMatchObject({ added: false, id: await bob.id() });
+    const { reply } = await join(alice, other, bob2());
+    const added = await acceptReply(alice, other, reply, await bob.id());
     expect(added).toMatchObject({ added: true, id: await bob.id() });
     expect(added.author).not.toBe((await alice.chat(ak)).members[0].author);
     await alice.name(added.id, "  Bob  ");
@@ -310,13 +342,113 @@ describe.each(backends)("a chat on %s", (_, backend, server) => {
     await alice.name(added.id, "");
     expect(await alice.names()).toEqual({});
   });
+
+  test("invite, reply and introduction with a separate link server and an optional roster", async () => {
+    const chatBackend = backend();
+    const shareBackend = server === shareServer ? chatBackend : backend();
+    const fetch = vi.fn((url, init) => (new URL(url).origin === server ? chatBackend : shareBackend)(url, init));
+    const alice = client({ db: fresh("alice"), fetch });
+    const bob = client({ db: fresh("bob"), fetch });
+    const charlie = client({ db: fresh("charlie"), fetch });
+    await Promise.all([alice.generateSigningKey(), bob.generateSigningKey(), charlie.generateSigningKey()]);
+    const ak = await alice.start("lunch", server);
+    const expectRoutes = (origin) => {
+      expect(fetch.mock.calls.length).toBeGreaterThan(0);
+      expect(new Set(fetch.mock.calls.map(([url]) => new URL(url).origin))).toEqual(new Set([origin]));
+      fetch.mockClear();
+    };
+    const polled = (author) => fetch.mock.calls.some(([url, init]) => init.method === "GET" && url.endsWith(`/r/${author}`));
+    const ids = async (client, key) => (await client.chat(key)).members.map(({ id }) => id);
+    const invite = await alice.publishCode(ak, shareServer);
+    expectRoutes(shareServer);
+    const offer = await bob.previewInvite(invite);
+    expect(offer).toMatchObject({ shareServer, chatServer: server });
+    expect(await bob.chats()).toEqual([]);
+    const { key: bk, reply } = await bob.acceptInvite(offer, "lunch");
+    expectRoutes(shareServer);
+    const wrongChat = await alice.start("not lunch", server);
+    await expect(alice.previewReply(wrongChat, reply)).rejects.toThrow(/certificate/);
+    expect(await ids(alice, wrongChat)).toEqual([]);
+    const replyOffer = await alice.previewReply(ak, reply);
+    expect(await ids(alice, ak)).toEqual([]);
+    expectRoutes(shareServer);
+    await alice.poll(ak);
+    expect(polled(bk)).toBe(false);
+    expect(await alice.acceptMember(ak, replyOffer)).toBe(true);
+
+    const rosterLink = await alice.publishCode(ak, shareServer, { roster: true });
+    await charlie.setServer(shareServer);
+    const bare = rosterLink.split(":")[3].split("?")[0];
+    const withRoster = await charlie.previewInvite(bare);
+    expect(withRoster.roster.map((m) => m.id)).toEqual([await bob.id()]);
+    const { key: ck } = await charlie.acceptInvite(withRoster, "lunch", []);
+    expect(await ids(charlie, ck)).toEqual([await alice.id()]);
+    expectRoutes(shareServer);
+
+    await alice.introduce(ak, bk);
+    await bob.send(bk, "hi from Bob");
+    expectRoutes(server);
+    await charlie.poll(ck);
+    const intro = (await charlie.chat(ck)).log.find((e) => e.intro).intro;
+    expect(intro.id).toBe(await bob.id());
+    expect(await ids(charlie, ck)).toEqual([await alice.id()]);
+    expect(polled(bk)).toBe(false);
+    expectRoutes(server);
+    expect(await charlie.acceptMember(ck, intro)).toBe(true);
+    await charlie.poll(ck);
+    expect(polled(bk)).toBe(true);
+    expectRoutes(server);
+    expect(await texts(charlie, ck)).toContain("hi from Bob");
+    const withoutRoster = await charlie.previewInvite(invite);
+    await charlie.acceptInvite(withoutRoster);
+    expect(await ids(charlie, ck)).toEqual([await alice.id(), await bob.id()]);
+  });
+
+  test("missing and expired links are unavailable; a bad optional cert is skipped", async () => {
+    const { net, alice, bob, ak, bk } = await pair();
+    const charlie = client({ db: fresh("charlie"), fetch: net.fetch });
+    await charlie.generateSigningKey();
+    const id = new Identity(new Uint8Array(await (await alice.signingKeyFile(await alice.id())).arrayBuffer()));
+    const chat = Chat.fromBytes(id, (await alice.chat(ak)).state);
+    const bytes = chat.inviteBytes(true);
+    // With one optional cert, its final byte is the final byte of the invite.
+    bytes[bytes.length - 1] ^= 1;
+    const request = async (req, read) => {
+      const r = await net.fetch(server + req.path, req);
+      return read(r.status, r.headers, new Uint8Array(await r.arrayBuffer()));
+    };
+    const share = new SharePublish(await request(capsRequest(), readCaps), bytes,
+      Math.floor(Date.now() / 1000), crypto.getRandomValues(new Uint8Array(112)));
+    for (let req; (req = share.request()); ) await request(req, (...a) => share.read(...a));
+    const link = share.code(server, "chat.invite");
+    net.tamper = (path) => path.includes("/b/") ? new Response(null, { status: 404 }) : null;
+    expect(await charlie.previewInvite(link)).toBeNull();
+    net.tamper = (path) => path.includes("/b/") ? new Response("altered") : null;
+    await expect(charlie.previewInvite(link)).rejects.toThrow(/digest/);
+    net.tamper = () => null;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 86400 * 1000);
+    try {
+      expect(await charlie.previewInvite(link)).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(await charlie.chats()).toEqual([]);
+    const preview = await charlie.previewInvite(link);
+    expect(preview).toMatchObject({ badRoster: 1, roster: [] });
+    const { key } = await charlie.acceptInvite(preview, "lunch", [bk]);
+    expect((await charlie.chat(key)).members.map((m) => m.id)).toEqual([await alice.id()]);
+    const full = await charlie.previewInvite(await alice.publishCode(ak, undefined, { roster: true }));
+    expect(full.roster.map((m) => m.author)).toEqual([bk]);
+    await charlie.acceptInvite(full, "lunch", [bk]);
+    expect((await charlie.chat(key)).members.map((m) => m.id)).toEqual([await alice.id(), await bob.id()]);
+  });
 });
 
 test("manual contacts only change local display names, not chats or events", async () => {
-  const request = vi.fn();
+  const request = vi.fn(mock());
   const db = fresh("contacts");
   const alice = client({ db, fetch: request });
-  const bob = client({ db: fresh("bob") });
+  const bob = client({ db: fresh("bob"), fetch: request });
   await Promise.all([alice.generateSigningKey(), bob.generateSigningKey()]);
   const id = await bob.id();
   const chat = await alice.start("Lunch", "https://ddd.example");
@@ -328,8 +460,8 @@ test("manual contacts only change local display names, not chats or events", asy
   expect(request).not.toHaveBeenCalled();
 
   // A saved identity isn't membership. The chat still needs Bob's code.
-  const joined = await bob.scan((await alice.chat(chat)).setup);
-  await expect(alice.add(chat, (await bob.chat(joined)).setup, id)).resolves.toMatchObject({ added: true, id });
+  const { reply } = await join(alice, chat, bob);
+  await expect(acceptReply(alice, chat, reply, id)).resolves.toMatchObject({ added: true, id });
   expect(await alice.names()).toEqual({ [id]: "Bob" });
 });
 
@@ -455,10 +587,10 @@ test("deleting only the signing key gates all tabs until explicit setup", async 
   expect(replacement).not.toBe(id);
   await expect(a.deleteSigningKey(id)).rejects.toThrow(/signing key/);
   expect(await tab.id()).toBe(replacement);
-  expect(await tab.chat(k)).toEqual({ ...before, setup: null });
+  expect(await tab.chat(k)).toEqual({ ...before, writable: false });
   await expect(tab.setArchived(k, true, id)).rejects.toThrow(/signing key/);
   await tab.setArchived(k, true, replacement);
-  expect(await tab.chat(k)).toEqual({ ...before, archived: true, setup: null });
+  expect(await tab.chat(k)).toEqual({ ...before, archived: true, writable: false });
   await tab.setArchived(k, false, replacement);
   await expect(tab.send(k, "must not use either key")).rejects.toThrow(/original signing key/);
 
