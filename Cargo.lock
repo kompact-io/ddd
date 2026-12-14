@@ -412,6 +412,7 @@ dependencies = [
  "ddd-dto",
  "ed25519-dalek",
  "http-body-util",
+ "minicbor",
  "redb",
  "tokio",
  "tower",
