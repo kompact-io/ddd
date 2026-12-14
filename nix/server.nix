@@ -3,14 +3,10 @@
   config,
   lib,
   pkgs,
-  utils,
   ...
 }:
 let
   cfg = config.services.ddd-server;
-  # DynamicUser keeps the state directory here; /var/lib/ddd-server links to it.
-  storage = "/var/lib/private/ddd-server";
-  mount = "${utils.escapeSystemdPath storage}.mount";
 in
 {
   options.services.ddd-server = {
@@ -22,10 +18,6 @@ in
     systemd.services.ddd-server = {
       description = "DDD server";
       wantedBy = [ "multi-user.target" ];
-      # Storage is a dedicated filesystem: the server stops when it goes away.
-      bindsTo = [ mount ];
-      after = [ mount ];
-      unitConfig.AssertPathIsMountPoint = storage;
       # The environment beats the config file, so the file can't move the data.
       environment = {
         DDD_CONFIG = "/etc/ddd-server.toml";
@@ -33,9 +25,9 @@ in
       };
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/ddd-server";
+        # systemd makes the user and the state directory.
         DynamicUser = true;
         StateDirectory = "ddd-server";
-        StateDirectoryMode = "0700";
       };
     };
   };

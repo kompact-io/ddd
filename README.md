@@ -66,14 +66,10 @@ Inside the shell, the usual `cargo build`, `cargo test` and `cargo nextest run` 
 Needs: a systemd host with Nix (NixOS here), on the same system as the
 build machine; an SSH login there that can `nix copy` and `sudo`.
 
-**1. Set up the host (once).** In its NixOS configuration, a dedicated
-volume sized for the storage budget, and an HTTPS proxy to the server:
+**1. Set up the host (once):** an HTTPS proxy to the server, e.g. in its
+NixOS configuration:
 
 ```nix
-fileSystems."/var/lib/private/ddd-server" = {
-  device = "/dev/disk/by-label/ddd";
-  fsType = "ext4";
-};
 services.caddy = {
   enable = true;
   virtualHosts."ddd.example.org".extraConfig = "reverse_proxy 127.0.0.1:8080";
@@ -109,10 +105,10 @@ ssh "$host" sudo "$bundle/bin/deactivate"
 ```
 
 Stopping or rebooting removes the service; the config and database
-(`/var/lib/ddd-server/ddd.redb`) stay. Logs: `journalctl -u ddd-server`.
-Config keys: `listen`, `max_blob_size`, `max_blob_lifetime`, `max_ref_lifetime`,
-`sweep_interval` (bytes, seconds). If the volume fills, writes fail: grow
-it and restart `ddd-server`.
+(`/var/lib/ddd-server/ddd.redb`, made by systemd) stay. Logs:
+`journalctl -u ddd-server`. Config keys: `listen`, `max_blob_size`,
+`max_blob_lifetime`, `max_ref_lifetime`, `sweep_interval` (bytes,
+seconds).
 
 ## Layout
 
