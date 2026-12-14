@@ -1,13 +1,13 @@
 export const EVENT_LIMIT = 150;
 
-// No labels, URLs, keys, share codes, message content, or raw exceptions.
+// No labels, URLs, keys, links, message content, or raw exceptions.
 export const eventLabels = Object.freeze({
   started: "Chat started on this device",
-  joined: "Member code accepted through Join",
-  added: "Member code accepted in an existing chat",
-  rejected: "Member code rejected",
+  joined: "Invite accepted",
+  added: "Member accepted in an existing chat",
+  rejected: "Link or member data rejected",
   camera: "QR camera unavailable",
-  copied: "Code copied to clipboard",
+  copied: "Link or verifying ID copied",
   clipboard: "Clipboard unavailable; manual copy offered",
   published: "Message published to server",
   sendFailed: "Message publish failed",

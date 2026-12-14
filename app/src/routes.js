@@ -30,7 +30,7 @@ export function routeFromHash(hash) {
       ? params.get("mode") === "return" ? "return" : "add"
       : params.get("invite");
     const withId = identifier(params.get("with"));
-    if ((invite === "add" || invite === "return") && (!params.has("with") || (withId && invite === "add"))) {
+    if (["add", "check", "return"].includes(invite) && (!params.has("with") || (withId && invite !== "return"))) {
       return { view: "chat-settings", key, invite, withId };
     }
     return { view: "chat-settings", key };

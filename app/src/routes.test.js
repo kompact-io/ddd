@@ -17,6 +17,8 @@ describe("hash routes", () => {
     `#/chats/${key}/settings`,
     `#/chats/${key}/settings?invite=add`,
     `#/chats/${key}/settings?invite=add&with=${contactId}`,
+    `#/chats/${key}/settings?invite=check`,
+    `#/chats/${key}/settings?invite=check&with=${contactId}`,
     `#/chats/${key}/settings?invite=return`,
     "#/contacts",
     "#/contacts/new",

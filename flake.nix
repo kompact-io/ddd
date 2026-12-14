@@ -181,18 +181,23 @@
         });
 
         # The app's chats (app/src/ddd.test.js) against a real ddd-server on
-        # a free loopback port.
+        # separate free loopback ports for chat and link sharing.
         ddd-app-server = ddd-app.overrideAttrs {
           pname = "ddd-app-server";
           buildPhase = "true";
           checkPhase = ''
-            port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
-            ${ddd-server}/bin/ddd-server --listen 127.0.0.1:$port --data "$TMPDIR/ddd.redb" &
-            trap "kill $!" EXIT
-            export DDD_SERVER=http://127.0.0.1:$port
-            for i in $(seq 100); do
-              node -e 'fetch(process.env.DDD_SERVER + "/ddd/v1/").catch(() => process.exit(1))' && break
-              sleep 0.1
+            pids=()
+            trap 'kill "''${pids[@]}"' EXIT
+            for var in DDD_SERVER DDD_SHARE_SERVER; do
+              port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
+              ${ddd-server}/bin/ddd-server --listen 127.0.0.1:$port --data "$TMPDIR/$var.redb" &
+              pids+=($!)
+              url=http://127.0.0.1:$port
+              export "$var=$url"
+              for i in $(seq 100); do
+                node -e 'fetch(process.argv[1] + "/ddd/v1/").catch(() => process.exit(1))' "$url" && break
+                sleep 0.1
+              done
             done
             pnpm vitest run src/ddd.test.js
           '';
