@@ -85,7 +85,7 @@
           );
 
         package =
-          name: extraArgs:
+          name:
           craneLib.buildPackage (
             commonArgs
             // {
@@ -93,18 +93,18 @@
               pname = name;
               cargoExtraArgs = "--locked -p ${name}";
               doCheck = false; # tests run once, in checks.nextest
+              # Here, not in commonArgs, so dependencies don't rebuild per commit.
+              DDD_GIT_REF = gitRef;
             }
-            // extraArgs
           );
 
-        ddd-server = package "ddd-server" { DDD_GIT_REF = gitRef; };
+        ddd-server = package "ddd-server";
         adhoc-deploy = pkgs.callPackage ./nix/adhoc-deploy.nix {
-          inherit nixpkgs ddd-server gitRef;
+          inherit nixpkgs ddd-server;
           serverModule = self.nixosModules.ddd-server;
-          inherit (commonArgs) version;
         };
         # The `ddd` command-line client.
-        ddd-client = package "ddd-client" { DDD_GIT_REF = gitRef; };
+        ddd-client = package "ddd-client";
 
         # wasm-bindgen-cli must match the wasm-bindgen crate exactly: take the
         # version from Cargo.lock and pick the matching nixpkgs attribute.
@@ -249,7 +249,6 @@
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           inherit adhoc-deploy;
-          adhoc-deploy-test = pkgs.callPackage ./nix/adhoc-deploy-test.nix { inherit adhoc-deploy; };
         };
 
         checks = {

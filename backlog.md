@@ -70,6 +70,9 @@ For the user.
 
 - An expiry index for the sweeper instead of full scans.
 - Request logging.
+- Config file as JSON by default instead of TOML, loaded with `figment`
+  (flags, env, file, defaults) instead of the hand-written merge. Figment
+  ignores a missing file: keep failing on one.
 
 **Tests and build**
 

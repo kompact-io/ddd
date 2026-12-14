@@ -21,7 +21,7 @@ static BUILD_VERSION: LazyLock<String> = LazyLock::new(|| format!("{VERSION} ({R
 )]
 struct Args {
     /// Read settings from this TOML file.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, env = "DDD_CONFIG", value_name = "PATH")]
     config: Option<PathBuf>,
     /// Address to listen on.
     #[arg(long, env = "DDD_LISTEN")]
