@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-import json
 import os
 import struct
 import sys
@@ -34,20 +33,21 @@ def blob_path(body):
     return "/ddd/v1/b/" + digest.rstrip(b"=").decode()
 
 
-with open(sys.argv[1]) as manifest:
-    expected = json.load(manifest)
+manifest_path, mode = sys.argv[1:]
+with open(manifest_path, "rb") as manifest:
+    expected = cbor2.load(manifest)
 status, headers, data = request("/info")
 assert status == 200
 assert headers.get_content_type() == "application/cbor"
 assert headers["Cache-Control"] == "no-store"
 assert headers["Access-Control-Allow-Origin"] == "*"
-assert cbor2.loads(data) == [expected["version"], expected["revision"]]
+assert cbor2.loads(data) == expected
 status, headers, data = request("/ddd/v1/")
 assert status == 200
 assert headers["Access-Control-Allow-Origin"] == "*"
-assert struct.unpack(">QQQ", data) == (32768, 2592000, 2592000)
+caps = (4096, 7200, 3600) if mode == "configured" else (32768, 2592000, 2592000)
+assert struct.unpack(">QQQ", data) == caps
 
-mode = sys.argv[2]
 if mode == "seed":
     assert request(blob_path(SEED), SEED)[0] == 204
 elif mode == "fill":
@@ -68,7 +68,7 @@ elif mode == "recover":
     assert request(blob_path(blob), blob)[0] == 204
     assert request(blob_path(blob))[2] == blob
 else:
-    assert mode == "read"
+    assert mode in ("read", "configured")
 
 status, _, data = request(blob_path(SEED))
 assert status == 200 and data == SEED

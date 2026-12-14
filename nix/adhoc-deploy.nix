@@ -38,17 +38,26 @@ let
     }:/run/current-system/sw/bin
     ${builtins.readFile ./deploy.sh}
   '';
-  manifest = pkgs.writeText "ddd-manifest.json" (
-    builtins.toJSON {
+in
+pkgs.runCommand "ddd-adhoc-deploy"
+  {
+    nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.cbor2 ])) ];
+    env = {
       inherit version;
       revision = gitRef;
-    }
-  );
-in
-pkgs.runCommand "ddd-adhoc-deploy" { } ''
-  install -Dm644 ${unit}/ddd-server.service "$out/units/ddd-server.service"
-  install -Dm644 ${sysusers} "$out/sysusers.d/ddd-server.conf"
-  install -Dm644 ${manifest} "$out/manifest.json"
-  install -Dm755 ${script} "$out/bin/activate"
-  install -Dm755 ${script} "$out/bin/deactivate"
-''
+    };
+  }
+  ''
+    install -Dm644 ${unit}/ddd-server.service "$out/units/ddd-server.service"
+    install -Dm644 ${sysusers} "$out/sysusers.d/ddd-server.conf"
+    install -Dm755 ${script} "$out/bin/activate"
+    install -Dm755 ${script} "$out/bin/deactivate"
+    python - "$out/manifest.cbor" "$version" "$revision" <<'PY'
+    import sys
+    import cbor2
+
+    path, version, revision = sys.argv[1:]
+    with open(path, "wb") as manifest:
+        cbor2.dump([version, revision], manifest)
+    PY
+  ''

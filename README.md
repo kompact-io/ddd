@@ -143,22 +143,22 @@ trailing slash, and `pages_origin` to the origin hosting the Pages app.
 nix shell --impure --expr '
   let pkgs = (builtins.getFlake ("git+file://" + toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem};
   in pkgs.python3.withPackages (p: [ p.cbor2 ])
-' --command python - "$url" "$pages_origin" "$bundle/manifest.json" <<'PY'
-import json, re, struct, sys
+' --command python - "$url" "$pages_origin" "$bundle/manifest.cbor" <<'PY'
+import re, struct, sys
 from urllib.request import Request, urlopen
 import cbor2
 
 url, origin, manifest = sys.argv[1:]
-with open(manifest) as f:
-    expected = json.load(f)
-if not re.fullmatch(r"[0-9a-f]{40}", expected["revision"]):
+with open(manifest, "rb") as f:
+    expected_version, expected_revision = cbor2.load(f)
+if not re.fullmatch(r"[0-9a-f]{40}", expected_revision):
     raise SystemExit("Rebuild the bundle from a clean Git checkout")
 with urlopen(Request(url + "/info", headers={"Origin": origin}), timeout=15) as r:
     assert r.status == 200 and r.headers.get_content_type() == "application/cbor"
     assert "no-store" in r.headers.get("Cache-Control", "")
     assert r.headers.get("Access-Control-Allow-Origin") == "*"
     version, revision = cbor2.load(r)
-    assert [version, revision] == [expected["version"], expected["revision"]]
+    assert (version, revision) == (expected_version, expected_revision)
     print(f"ddd-server {version} ({revision})")
 with urlopen(Request(url + "/ddd/v1/", headers={"Origin": origin}), timeout=15) as r:
     assert r.status == 200 and r.headers.get("Access-Control-Allow-Origin") == "*"
@@ -179,7 +179,9 @@ Use the current bundle to deactivate; an old bundle may already have been
 garbage-collected.
 
 To exercise the deployment lifecycle and storage exhaustion in an isolated
-NixOS VM on Linux, run `nix build .#adhoc-deploy-test -L`.
+NixOS VM on Linux, run `nix build .#adhoc-deploy-test -L`. To also test
+TOML tuning, override the test package's `configuredServer` with a
+`ddd-server` package that supports `--config`.
 
 ## Layout
 
