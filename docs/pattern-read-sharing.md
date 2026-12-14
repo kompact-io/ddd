@@ -28,7 +28,7 @@ unchanged. The raw and base64url forms carry no metadata. Any of the
 three forms can carry a read cap used by another pattern.
 
 ```text
-ddd:v1:read:<cap>?server=https%3A%2F%2Fddd.example&purpose=chat-setup
+ddd:v1:read:<cap>?server=https%3A%2F%2Fddd.example&hint=chat.invite
 ```
 
 The query is a nonempty list of `name=value` pairs separated by `&`.
@@ -40,7 +40,7 @@ no fragment.
   fragment. If absent, use the server supplied by the receiving context
   or its configured default. If neither is available, ask for the URL.
   Apply the client's server policy before connecting.
-- `purpose` is an application hint. The receiving operation decides
+- `hint` is an application hint. The receiving operation decides
   what it expects; this field does not establish the type or validity
   of the payload.
 - Other names are optional extensions. Readers ignore names they do not
