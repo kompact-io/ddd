@@ -227,7 +227,11 @@ fn parse_cert(bytes: &[u8]) -> Result<ChatCert> {
     ChatCert::from_bytes(bytes).context("not a chat certificate")
 }
 
-fn publish_route<'a>(ctx: &'a Ctx, chat: &'a Chat, preferred: Option<&'a str>) -> &'a str {
+pub(super) fn publish_route<'a>(
+    ctx: &'a Ctx,
+    chat: &'a Chat,
+    preferred: Option<&'a str>,
+) -> &'a str {
     preferred.or(ctx.server.as_deref()).unwrap_or(&chat.server)
 }
 

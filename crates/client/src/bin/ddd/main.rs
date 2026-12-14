@@ -5,6 +5,7 @@
 //! system clock.
 
 mod chat;
+mod diagnostics;
 mod show;
 mod state;
 
@@ -45,6 +46,8 @@ enum Cmd {
     /// a shared seed.
     #[command(subcommand)]
     Chat(Box<ChatCmd>),
+    /// Compare the local build with the selected server builds.
+    Server(diagnostics::Servers),
 }
 
 #[derive(Subcommand)]
@@ -205,6 +208,7 @@ fn main() -> Result<()> {
             println!("{}", b64url_encode(id.key.verifying_key().as_bytes()));
         }
         Cmd::Chat(cmd) => chat::chat(&ctx, *cmd)?,
+        Cmd::Server(args) => diagnostics::check(&ctx, args)?,
     }
     Ok(())
 }

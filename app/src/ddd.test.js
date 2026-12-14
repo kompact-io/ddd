@@ -6,6 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createStore, get } from "idb-keyval";
 import { Chat, Identity, SharePublish, capsRequest, readCaps } from "ddd-wasm";
 import { client, MAX_POLL_SECONDS, NAME_LIMIT } from "./ddd.js";
+import { checkServerBuild } from "./server-info.js";
 
 // A server keeping what it is given, by path, without checks.
 function mock() {
@@ -27,6 +28,14 @@ function mock() {
 
 const backends = [["a mock server", mock, "https://ddd.example", "https://share.example"]];
 if (process.env.DDD_SERVER) backends.push(["ddd-server", () => fetch, process.env.DDD_SERVER, process.env.DDD_SHARE_SERVER]);
+
+test.skipIf(!process.env.DDD_SHARE_SERVER)("read build info from both real server endpoints", async () => {
+  expect(process.env.DDD_SERVER).not.toBe(process.env.DDD_SHARE_SERVER);
+  const status = __DDD_BUILD__.ref === "unknown" ? "unknown" : "match";
+  for (const server of [process.env.DDD_SERVER, process.env.DDD_SHARE_SERVER]) {
+    expect(await checkServerBuild(server)).toEqual({ status, differences: [], revisionVerified: status === "match" });
+  }
+});
 
 let dbs = 0;
 const fresh = (name) => `${name}-${dbs++}-${Math.random()}`;

@@ -26,6 +26,7 @@ use ddd_dto::Capabilities;
 use js_sys::Array;
 use wasm_bindgen::prelude::*;
 
+use crate::build_info::{self, Build};
 use crate::patterns::capability::{ReadCap, Seed, WriteCap};
 use crate::patterns::chat::{self, Body, ChatCert, Missing};
 use crate::patterns::identity::Id;
@@ -153,6 +154,56 @@ pub fn caps_request() -> Request {
 #[wasm_bindgen(js_name = readCaps)]
 pub fn read_caps(status: u16, headers: JsValue, body: Vec<u8>) -> JsResult<Caps> {
     Ok(Caps(proto::read_caps(&response(status, &headers, body)?)?))
+}
+
+/// Operational diagnostics, not used to decide whether to communicate.
+#[wasm_bindgen(getter_with_clone)]
+pub struct BuildCheck {
+    /// Server version, if it differs.
+    #[wasm_bindgen(js_name = differentVersion)]
+    pub different_version: Option<String>,
+    /// Server revision, if it differs and both revisions are known.
+    #[wasm_bindgen(js_name = differentRevision)]
+    pub different_revision: Option<String>,
+    /// Whether both revisions could be compared.
+    #[wasm_bindgen(js_name = revisionVerified)]
+    pub revision_verified: bool,
+}
+
+#[wasm_bindgen]
+impl BuildCheck {
+    /// Append this path to the server base URL.
+    pub fn path() -> String {
+        build_info::PATH.into()
+    }
+
+    /// Cap the response body independently of protocol limits.
+    #[wasm_bindgen(js_name = maxBody)]
+    pub fn max_body() -> usize {
+        build_info::MAX_BODY
+    }
+
+    /// Compare a server response with the build metadata from the app.
+    pub fn read(
+        local_version: &str,
+        local_revision: &str,
+        status: u16,
+        content_type: &str,
+        body: &[u8],
+    ) -> JsResult<BuildCheck> {
+        let remote = build_info::read(status, content_type, body)
+            .ok_or_else(|| JsError::new("build info unavailable"))?;
+        let local = Build {
+            version: local_version,
+            revision: local_revision,
+        };
+        let compared = build_info::compare(local, remote);
+        Ok(BuildCheck {
+            different_version: compared.version.map(|(_, server)| server.into()),
+            different_revision: compared.revision.map(|(_, server)| server.into()),
+            revision_verified: compared.revision_verified,
+        })
+    }
 }
 
 /// A share code, as a URI or bare cap.

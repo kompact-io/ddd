@@ -99,7 +99,7 @@
 
         ddd-server = package "ddd-server" { DDD_GIT_REF = gitRef; };
         # The `ddd` command-line client.
-        ddd-client = package "ddd-client" { };
+        ddd-client = package "ddd-client" { DDD_GIT_REF = gitRef; };
 
         # wasm-bindgen-cli must match the wasm-bindgen crate exactly: take the
         # version from Cargo.lock and pick the matching nixpkgs attribute.

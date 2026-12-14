@@ -117,6 +117,30 @@ impl Cli {
     }
 }
 
+#[test]
+fn server_diagnostics_keep_chat_and_share_routes_separate() {
+    let chat = Server::start_at(system_now());
+    let share = Server::start_at(system_now());
+    let cli = Cli::new(&chat, "diagnostics");
+    cli.run(&["id", "new"]);
+    cli.run(&["chat", "start", "local"]);
+
+    // A base with a path prefix must not accidentally check the root /info.
+    let missing = format!("{}/missing/", share.base);
+    let out = cli.run(&["server", "--chat", "local", "--share-server", &missing]);
+    assert!(
+        out.starts_with("Chat server: build matches\n")
+            || out.starts_with("Chat server: build not verified (unknown revision)\n"),
+        "{out}"
+    );
+    assert!(out.ends_with("Share server: build not verified (build info unavailable)\n"));
+    assert_eq!(cli.chat("local").server, chat.base);
+    assert!(
+        !cli.run(&["chat", "invite", "local", "--share-server", &share.base])
+            .is_empty()
+    );
+}
+
 fn reply_code(s: &Server, bytes: &[u8], k: u8) -> String {
     let write = WriteCap {
         key: key(k),

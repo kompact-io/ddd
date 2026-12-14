@@ -20,6 +20,8 @@
 
 extern crate alloc;
 
+#[cfg(any(feature = "cli", feature = "wasm"))]
+pub mod build_info;
 #[cfg(feature = "cli")]
 pub mod http;
 pub mod patterns;

@@ -4,6 +4,7 @@ import AppIcon from "./AppIcon.vue";
 import IconButton from "./IconButton.vue";
 import InlineEdit from "./InlineEdit.vue";
 import ReadCode from "./ReadCode.vue";
+import ServerBuildCheck from "./ServerBuildCheck.vue";
 import ShareCode from "./ShareCode.vue";
 import { chatRows } from "./chat-list.js";
 import { badResponse, client, ContactInputError, DEFAULT_POLL_SECONDS, MAX_POLL_SECONDS, NAME_LIMIT, SIGNING_KEY_LENGTH } from "./ddd.js";
@@ -1068,6 +1069,7 @@ async function clearEvents() {
               <input id="publish-share-server" v-model.trim="shareServer" v-bind="serverInputAttrs" :disabled="busy"
                 :placeholder="suggestedShareServer" @input="clearCodeError" />
               <small>The share server holds the link. It can differ from the chat server.</small>
+              <ServerBuildCheck label="share server" :server="shareServer || suggestedShareServer" />
               <label v-if="!isReply && open.members.length" class="check-option">
                 <input v-model="includeRoster" type="checkbox" :disabled="busy" /> Include optional members
               </label>
@@ -1145,10 +1147,11 @@ async function clearEvents() {
           <InlineEdit :key="key" label="Chat name" :value="open.name" hint="Only on this device."
             :input-attrs="{ maxlength: NAME_LIMIT, required: true }" :save="saveChatName" :disabled="busy" />
         </section>
-        <section class="panel">
+        <section class="panel stack">
           <InlineEdit :key="key" label="Chat server" :value="open.server" :input-attrs="serverInputAttrs"
             hint="Other members must use the same server. Changing this URL doesn’t move messages or update other devices."
             :save="saveChatServer" :disabled="busy || sending[key]" />
+          <ServerBuildCheck :key="`build:${key}`" label="chat server" :server="open.server" />
         </section>
         <p v-if="failures[key]?.bad" class="banner bad" role="alert">A server response failed verification. It was ignored.</p>
         <section class="panel stack">
@@ -1301,6 +1304,7 @@ async function clearEvents() {
             <summary>When is this server used?</summary>
             <p>Used for new chats and for read share codes that don’t name a share server. An existing chat keeps its own server.</p>
           </details>
+          <ServerBuildCheck label="default server" :server="server" />
           <InlineEdit label="Polling cadence" :value="pollSeconds" :display="pollSeconds ? `${pollSeconds} s` : 'Off (0 s)'"
             hint="Default: 5 seconds. Set to 0 to turn off automatic polling. You can still refresh chats manually."
             :input-attrs="{ type: 'number', min: 0, max: MAX_POLL_SECONDS, step: 1, required: true }" :save="saveCadence" :disabled="busy" />
