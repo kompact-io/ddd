@@ -15,17 +15,55 @@ wrote what, through a server that learns neither.
 
 ## Representation
 
+### Chat ID
+
+The chat ID is the 32-byte digest `H("ddd/v1/chat/id", seed)`, using the
+hash convention in [Protocol](./protocol.md). Clients derive it locally
+and do not send it. Certificate verification needs only the chat ID,
+not the seed. The chat ID cannot open seals or derive author keys.
+
+### Certificates
+
+A chat certificate (`ChatCert`) says “this author is mine in this chat.”
+Its 192 bytes are `id ‖ author ‖ id_sig ‖ author_sig` (32 + 32 + 64 +
+64). The identity and author each sign with Ed25519:
+
+```text
+id_sig:     "ddd/v1/chat/cert" ‖ chat_id ‖ author
+author_sig: "ddd/v1/chat/cert/author" ‖ chat_id ‖ id ‖ author ‖ id_sig
+```
+
+The receiver checks that both verifying-key encodings are canonical
+and not small-order, as for ref authors in [Protocol](./protocol.md),
+and verifies both signatures strictly with the expected chat ID.
+Neither the seed nor the chat ID is in the certificate. A certificate
+for a different chat fails verification. The author signature prevents
+an identity from claiming an author without that author's consent. It
+does not prove that the author was derived as specified, that the
+person presenting the certificate holds either key now, or that
+anyone has accepted the author. Generic [Identity](./pattern-identity.md)
+certificates are unchanged.
+
+### Chat data
+
 ```rust
 use ddd_capability::Seed;
-use ddd_identity::Cert;
 use ddd_protocol::Digest;
+use ed25519_dalek::{Signature, VerifyingKey};
+
+pub struct ChatCert {
+    pub id: VerifyingKey,
+    pub author: VerifyingKey,
+    pub id_sig: Signature,
+    pub author_sig: Signature,
+}
 
 /// What a new member needs to join. Shared by read cap, not inline.
 pub struct Invite {
     pub seed: Seed,
     pub server: String,  // base URL
-    pub inviter: Cert,
-    pub roster: Vec<Cert>,
+    pub inviter: ChatCert,
+    pub roster: Vec<ChatCert>,
 }
 
 /// One message, before sealing. Its blob is
@@ -40,7 +78,7 @@ pub struct Message {
 
 pub enum Body {
     Text(Vec<u8>), // UTF-8 Markdown
-    Intro(Cert),
+    Intro(ChatCert),
 }
 
 /// A message, by its number, time and blob's digest.
@@ -57,8 +95,8 @@ pub struct Last {
 pub struct State {
     pub seed: Seed,
     pub server: String,
-    pub sent: Option<Last>,               // your newest message sent
-    pub members: Vec<(Cert, Option<Last>)>, // each one's newest message held
+    pub sent: Option<Last>,                    // your newest message sent
+    pub members: Vec<(ChatCert, Option<Last>)>, // each one's newest message held
 }
 ```
 
@@ -70,16 +108,18 @@ The ref is a [pointer](./pattern-pointer.md) whose target is the member's
 newest message. The body is `[0, text]` for `Text` or `[1, cert]` for
 `Intro`. `text` is a byte string, decoded lossily (invalid bytes become
 U+FFFD) and rendered as far as the client can. `cert` is a byte string
-with the 128 certificate bytes from [Identity](./pattern-identity.md).
+with the 192 chat certificate bytes.
 A message must fit in one blob: a longer one is refused, not split.
 
 An `Invite` is the CBOR array `[seed, server, inviter, roster]`. The seed
-and certificates are byte strings, `server` is the chat's base URL as a
-text string, and `roster` is an array of certificates. It is the inviter's
-local view; use `[]` to omit it. The chat server can differ from the
-server hosting the read share. The read cap's URI may carry
-`hint=chat.invite`; the hint is not required and does not validate the
-invite.
+and certificates are byte strings, `server` is a suggested chat base URL
+as a text string, and `roster` is an array of certificates. It is the
+inviter's local view; use `[]` to omit it. Apply the client's server
+policy before using the suggested URL. It is a routing hint, not part
+of the chat's identity, and does not replace an existing local server
+choice. The chat server can differ from the server hosting the read
+share. The read cap's URI may carry `hint=chat.invite`; the hint is not
+required and does not validate the invite.
 
 ## Use
 
@@ -88,30 +128,36 @@ invite.
 1. Alice creates a chat with a fresh seed, or uses an existing chat. She
    publishes an `Invite` using [Read Sharing](./pattern-read-sharing.md)
    and shows Charlie its read cap out of band.
-2. Charlie fetches and checks the invite, including the inviter's
-   certificate. If he already knows Alice's identity, he checks it
+2. Charlie fetches and checks the invite. He derives the chat ID from
+   its seed and rejects the invite if the inviter's certificate fails
+   verification. If he already knows Alice's identity, he checks it
    matches; otherwise he trusts the cap because she gave it to him.
-   He verifies the roster certificates and chooses which introductions
-   to accept. An invite never removes anyone from his local roster.
-3. Charlie derives his author from the chat seed and publishes his
-   certificate (just the 128 bytes) as a separate read share. He shows
-   Alice its read cap out of band, as the reply to this invite. He does
-   not send the chat seed back.
-4. Alice fetches and verifies Charlie's certificate in the context of
-   that invitation. If she accepts him, she adds his certificate to
-   her local roster. She can then publish an `Intro` for Charlie.
+   The inviter's certificate binds her author, not the server or roster;
+   the invite has no separate signature. Charlie reports and skips bad
+   optional roster certificates and chooses which valid ones to accept.
+   An invite never removes anyone from his local roster.
+3. Charlie derives his author from the chat seed and publishes his chat
+   certificate (just the 192 bytes) as a separate read share. He shows
+   Alice its read cap out of band. The reply carries neither the seed
+   nor the chat ID.
+4. Alice fetches Charlie's certificate and verifies it with her local
+   chat ID. This checks the chat, not which invitation he is answering.
+   If she accepts him, she adds his certificate to her local roster.
+   She can then publish an `Intro` for Charlie.
 
 ### Introductions
 
-An `Intro` is a certificate published in the sender's own message chain.
-Bob verifies Alice's message as usual and verifies Charlie's certificate
-separately. The certificate binds Charlie's identity to his author;
-Alice's message is the introduction. If Bob accepts it, he adds the
-certificate and follows Charlie's ref with the chat seed he already has.
+An `Intro` is a chat certificate published in the sender's own message
+chain. Bob verifies Alice's message as usual and verifies Charlie's
+certificate with his local chat ID. The certificate binds Charlie's
+identity to his author for this chat; Alice's message is the introduction.
+If Bob accepts it, he adds the certificate and follows Charlie's ref
+with the chat seed he already has.
 An introduction does not add a member automatically. An already accepted
 certificate needs no action. If Bob misses it, Alice can publish it again.
 
 Each member keeps their own roster. The server has no membership list.
+Never silently replace an accepted identity binding for an author.
 A member can't be removed: start a new chat with a new seed.
 
 The server keeps nothing for sure (see
@@ -174,11 +220,11 @@ one of three:
   Report it quietly, hand over what was read, carry on.
 - **Bad** (unsafe): something failed a check, so it was forged, altered,
    or isn't what chat writes: a signature, a digest, a seal that doesn't
-   open, bytes that aren't an `Invite` or `Message`, or a cert that
-   doesn't verify. Report it loudly and never use that data. Bad data in
-   the ref or the target leaves that member's `held` as it was; bad data
-   further back only ends the walk, and what was read and checked before
-   it is handed over.
+   open, bytes that aren't an `Invite` or `Message`, or a certificate
+   that doesn't verify for the expected chat. Report it loudly and never
+   use that data. Bad data in the ref or the target leaves that member's
+   `held` as it was; bad data further back only ends the walk, and what
+   was read and checked before it is handed over.
 
 ### Recovery
 
@@ -223,5 +269,7 @@ Victor any request he likes, and nothing more.
 - **An invite grants read access.** Anyone who opens it gets the chat
   seed. Share the invite cap only with intended members. The read
   share's expiry does not revoke a chat seed already obtained.
-- **Attribution is the certificates'.** See [Identity](./pattern-identity.md)
-  for what a certificate discloses, and to whom.
+- **Chat certificates disclose a claimed identity and author.** Anyone
+  who gets the certificate can see both verifying keys. Anyone with
+  the chat ID can verify the claim, even without the seed. The seed
+  alone does not give a roster.

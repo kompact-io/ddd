@@ -1,5 +1,7 @@
 # Pattern: Read Sharing
 
+This pattern shall be called 'Linking'.
+
 Depends on:
 
 - [Protocol](./protocol.md)
