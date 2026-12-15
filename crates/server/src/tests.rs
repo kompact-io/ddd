@@ -399,7 +399,10 @@ async fn cors() {
         origin,
         ("access-control-request-method", "PUT"),
         // `pay4put`: a custom transport's header, not one of ddd's own.
-        ("access-control-request-headers", "content-type,if-match,pay4put"),
+        (
+            "access-control-request-headers",
+            "content-type,if-match,pay4put",
+        ),
     ];
     let res = t.send("OPTIONS", &ref_path(&r), &preflight, b"").await;
     assert_eq!(res.status, 200);
