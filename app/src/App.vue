@@ -13,6 +13,7 @@ import { render } from "./markdown.js";
 import { availableRoute, routeFromHash, routeHash } from "./routes.js";
 import { serverUrl } from "./server.js";
 import "./style.css";
+import { loadTransport, transportUrl } from "./transport.js";
 
 const ddd = client();
 const build = __DDD_BUILD__;
@@ -36,6 +37,10 @@ const events = ref([]);
 const myId = ref("");
 const server = ref("");
 const serverInputAttrs = { inputmode: "url", spellcheck: false, autocapitalize: "off", autocomplete: "off", placeholder: "https://ddd.example" };
+const transport = ref("");
+const transportInputAttrs = { inputmode: "url", spellcheck: false, autocapitalize: "off", autocomplete: "off", placeholder: "https://example.org/customTransport.js" };
+// The last load attempt: { ok: true }, { error: message }, or null.
+const transportResult = ref(null);
 const pollSeconds = ref(DEFAULT_POLL_SECONDS);
 const ready = ref(false);
 const fatal = ref(false);
@@ -143,6 +148,13 @@ onMounted(async () => {
   } catch {
     fatal.value = true;
   }
+  // A saved transport loads (or fails) on its own; it never gates startup.
+  try {
+    transport.value = await ddd.transport();
+  } catch {
+    return;
+  }
+  if (transport.value) applyTransport(transport.value);
 });
 watch([ready, myId, pollSeconds], ([loaded, id, seconds], _, onCleanup) => {
   if (!loaded || !id || seconds === 0) return;
@@ -449,6 +461,32 @@ async function saveServer(value) {
   } finally {
     busy.value = false;
   }
+}
+
+// Loading a transport module is quiet by design: the outcome lands in the
+// status line, and nothing toasts, blocks, or reaches the Events log.
+async function applyTransport(url) {
+  try {
+    await loadTransport(url);
+    transportResult.value = { ok: true };
+  } catch (e) {
+    transportResult.value = { error: e.message };
+  }
+}
+
+async function saveTransport(value) {
+  const valid = transportUrl(value);
+  busy.value = true;
+  try {
+    await ddd.setTransport(valid);
+    transport.value = valid;
+    transportResult.value = null;
+  } catch {
+    throw new Error("Couldn’t save the transport module URL on this device.");
+  } finally {
+    busy.value = false;
+  }
+  if (valid) await applyTransport(valid);
 }
 
 async function saveChatServer(value) {
@@ -1308,6 +1346,25 @@ async function clearEvents() {
           <InlineEdit label="Polling cadence" :value="pollSeconds" :display="pollSeconds ? `${pollSeconds} s` : 'Off (0 s)'"
             hint="Default: 5 seconds. Set to 0 to turn off automatic polling. You can still refresh chats manually."
             :input-attrs="{ type: 'number', min: 0, max: MAX_POLL_SECONDS, step: 1, required: true }" :save="saveCadence" :disabled="busy" />
+        </section>
+        <section class="panel stack" aria-labelledby="transport-heading">
+          <h2 id="transport-heading">Transport</h2>
+          <InlineEdit label="Module URL" :value="transport" :display="transport || 'Not set'" :save="saveTransport" :disabled="busy"
+            :input-attrs="transportInputAttrs" />
+          <details class="help">
+            <summary>What loads from here?</summary>
+            <p>Loading a module here runs third-party code that can see and carry every ddd request, reads and writes
+              both. Enter a URL only if you trust it. The module installs itself; it loads on save and at each app
+              start. Clearing the field stops future loads, but a module already loaded stays until the page reloads.</p>
+            <p>Reference implementation: <a href="https://github.com/kompact-io/subbit-xyz" target="_blank"
+              rel="noopener">subbit</a> — its <code>docs/design/payer-widget.md</code> is the widget’s design.</p>
+          </details>
+          <div role="status">
+            <p v-if="transport && transportResult?.ok">Module loaded.</p>
+            <p v-else-if="transport && transportResult">Couldn’t load: {{ transportResult.error }}</p>
+          </div>
+          <!-- An empty host a transport’s portal may mount into. The transport owns everything inside it. -->
+          <ddd-transport></ddd-transport>
         </section>
         <section class="panel stack" aria-labelledby="identity-heading">
           <h2 id="identity-heading">Identity</h2>

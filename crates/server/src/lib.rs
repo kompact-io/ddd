@@ -11,11 +11,12 @@
 //! `ETag`). Anything but `GET`, `HEAD` and `PUT` on a route is `405`.
 //!
 //! CORS allows any origin, so the browser app can be served from elsewhere:
-//! preflights (`OPTIONS`) are answered by the CORS layer, and `ETag` and
-//! `Expires` are exposed to scripts.
+//! a preflight (`OPTIONS`) is answered by the CORS layer, allowing any
+//! request header (custom transports add their own) and cached for a day,
+//! and `ETag` and `Expires` are exposed to scripts.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -27,7 +28,7 @@ use ddd_core::{DecodeError, Digest, REF_LEN, Ref, refs};
 use ddd_dto::header::{self, HeaderError, Precondition};
 use ddd_dto::{Capabilities, Error, Route};
 use redb::Database;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowHeaders, Any, CorsLayer};
 
 mod db;
 use db::Db;
@@ -132,15 +133,8 @@ impl App {
         let cors = CorsLayer::new()
             .allow_origin(Any)
             .allow_methods([Method::GET, Method::HEAD, Method::PUT])
-            .allow_headers(
-                [
-                    header::DDD_EXPIRE_AT,
-                    header::IF_MATCH,
-                    header::IF_NONE_MATCH,
-                    header::CONTENT_TYPE,
-                ]
-                .map(name),
-            )
+            .allow_headers(AllowHeaders::mirror_request())
+            .max_age(Duration::from_secs(86400))
             .expose_headers([header::ETAG, header::EXPIRES].map(name));
         Router::new()
             .route("/info", get(info))

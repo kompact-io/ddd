@@ -65,6 +65,24 @@ test("polling defaults to five seconds and persists zero across tabs", async () 
   expect(await first.pollCadence()).toBe(12);
 });
 
+test("a transport module URL persists across tabs and accepts only http(s)", async () => {
+  const db = fresh("transport");
+  const first = client({ db });
+  const second = client({ db });
+  expect(await first.transport()).toBe("");
+  const url = "https://example.org/customTransport.js";
+  await first.setTransport(url);
+  expect(await first.transport()).toBe(url);
+  expect(await second.transport()).toBe(url);
+  for (const invalid of ["not a URL", "ftp://example.org/customTransport.js", "https://user:pass@example.org/customTransport.js",
+    "https://example.org/customTransport.js?v=1", "https://example.org/customTransport.js#main", "https://example.org/customTransport.js bad"]) {
+    await expect(first.setTransport(invalid)).rejects.toThrow(/module URL/i);
+  }
+  expect(await second.transport()).toBe(url);
+  await second.setTransport("");
+  expect(await first.transport()).toBe("");
+});
+
 test("renaming a chat changes only its locally stored name", async () => {
   const db = fresh("rename-chat");
   const first = client({ db });
@@ -620,4 +638,23 @@ test("a send in flight cannot record its response under a replacement identity",
   resume.resolve();
   await expect(send).rejects.toThrow(/signing key/);
   expect((await tab.chat(key)).log).toEqual([]);
+});
+
+test("a transport installed on globalThis.fetch after client() carries its requests", async () => {
+  const c = client({ db: fresh("late-transport") });
+  await c.generateSigningKey();
+  const key = await c.start("late", "https://ddd.example");
+  const real = globalThis.fetch;
+  const server = mock();
+  const puts = [];
+  globalThis.fetch = async (url, init) => {
+    if (init.method === "PUT") puts.push(new URL(url).pathname);
+    return server(url, init);
+  };
+  try {
+    await c.send(key, "hello");
+  } finally {
+    globalThis.fetch = real;
+  }
+  expect(puts.length).toBeGreaterThan(0);
 });

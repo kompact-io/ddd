@@ -16,7 +16,9 @@ export default defineConfig({
   },
   resolve: { alias: { "ddd-wasm": `${wasm}/ddd.js` } },
   server: { fs: { allow: [".", wasm] } },
-  plugins: [vue()],
+  // <ddd-transport> (Settings) is an empty host a custom transport's
+  // portal may mount into: a native element, never a Vue component.
+  plugins: [vue({ template: { compilerOptions: { isCustomElement: (tag) => tag === "ddd-transport" } } })],
   // Tests run in Node: IndexedDB from fake-indexeddb, the wasm loaded there.
   test: { setupFiles: ["src/test-setup.js"], env: { DDD_WASM: wasm } },
 });

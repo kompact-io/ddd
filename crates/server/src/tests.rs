@@ -398,7 +398,8 @@ async fn cors() {
     let preflight = [
         origin,
         ("access-control-request-method", "PUT"),
-        ("access-control-request-headers", "if-match,content-type"),
+        // `pay4put`: a custom transport's header, not one of ddd's own.
+        ("access-control-request-headers", "content-type,if-match,pay4put"),
     ];
     let res = t.send("OPTIONS", &ref_path(&r), &preflight, b"").await;
     assert_eq!(res.status, 200);
@@ -407,10 +408,12 @@ async fn cors() {
         list(&res, "access-control-allow-methods"),
         ["get", "head", "put"]
     );
+    // The preflight echoes back whatever headers the browser asked for.
     assert_eq!(
         list(&res, "access-control-allow-headers"),
-        ["content-type", "ddd-expire-at", "if-match", "if-none-match"]
+        ["content-type", "if-match", "pay4put"]
     );
+    assert_eq!(res.header("access-control-max-age"), Some("86400"));
     // Actual responses expose ETag and Expires.
     t.put_ref(&r, &[]).await;
     let res = t.send("HEAD", &ref_path(&r), &[origin], b"").await;

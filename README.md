@@ -111,6 +111,23 @@ Stopping or rebooting removes the service; the config and database
 `max_blob_lifetime`, `max_ref_lifetime`, `sweep_interval` (bytes,
 seconds).
 
+## Custom transport
+
+A transport is third-party code wrapping the platform `fetch` —
+payment, rate limiting, telemetry, auth, anything. The app resolves
+`globalThis.fetch` per request, so the one installed carries every
+request after it: reads and writes both. The app carries no transport
+code of its own.
+
+The knob is Settings → Transport, a module URL — only enter one you
+trust: it runs in the app and sees every request. It loads on save and
+at each app start; clearing the field stops future loads, but one
+already loaded stays until the page reloads. Settings also renders
+`<ddd-transport>`, an empty element for the transport's UI, only while
+the Settings tab is open. Reference:
+[subbit](https://github.com/kompact-io/subbit-xyz)
+(`docs/design/payer-widget.md`).
+
 ## Layout
 
 | Path | Contents |

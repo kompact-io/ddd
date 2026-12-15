@@ -28,8 +28,43 @@ For the user.
   pricing needs a blob `HEAD` first.
 - **Size limits.** Is 32 KiB right for blobs?
 - A text form for write caps. Read-cap forms are specified in Linking.
+- **Transport packaging:** lib-mode app build or a `ddd-client-js`
+  artifact for the importable `client` (subbit's Ask 2)?
 
 ## Follow-ups
+
+**Transport seam (payment)**
+
+From the payer-widget round: `payer-widget.md` and
+`ddd-transport-seam.md` (subbit's proposal) plus `demo-widget/` (their
+reference widget), untracked at the repo root. Ask 1 landed (f076cc5):
+`client({ fetch })` resolves the transport per call, so a wrapper
+installed at any moment carries every request after it. The knob and the
+host element landed (1169490): Settings → Transport loads a wrapper
+module by URL (`transport.js`), and `<ddd-transport>` is the always-empty
+host a wrapper's portal may mount into (it lives only while the Settings
+tab is open — README "Transport wrappers"). Left:
+
+- **Ask 2**: package `client` importable in the browser and Node
+  (lib-mode app build or a `ddd-client-js` artifact), so harnesses and
+  the transport conformance kit drive the real client, not a driver
+  copy (`demo-widget/paid-chat.mjs` carries one).
+- **Cross-origin**: allow and expose the `subbit` header in
+  `crates/server/src/lib.rs`'s CORS layer; same-origin deployments need
+  nothing.
+- App transport papercuts (from the knob round): `transportUrl`
+  rejects query strings, so a cache-busting module URL
+  (`wrapper.mjs?v=2`) is refused; another tab's save doesn't refresh
+  this tab's Settings display until reload (same as the server field);
+  the startup import races the first poll, so a wrapper may miss it.
+- `saveServer`'s catch has an unreachable `record("storage")` after
+  its `throw` (pre-existing).
+- Subbit-side widget feedback (their repo, recorded from the review):
+  `startPayer` cannot pass the portal a host `mount` — so the new
+  `<ddd-transport>` host is unreachable from their shell until they fix
+  it; an aborted consent wedges the portal and the next write
+  auto-declines; the refusal cause is on the `ViewModel`, not the thrown
+  error.
 
 **Chat**
 

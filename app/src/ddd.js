@@ -12,6 +12,7 @@ import { createStore, del, entries, get, set, update } from "idb-keyval";
 import { Chat, Identity, Invite, ReadLink, SharePublish, capsRequest, readCaps } from "ddd-wasm";
 import { eventRecords, EVENT_LIMIT, isEventCode } from "./events.js";
 import { serverUrl } from "./server.js";
+import { transportUrl } from "./transport.js";
 
 const KEEP = 1000; // log entries kept per chat
 const LIMIT = 100; // messages fetched per member and poll
@@ -55,8 +56,16 @@ const blank = (name, chat) => ({ name, createdAt: Date.now(), state: chat.toByte
 /**
  * A client on the IndexedDB databases named `db` and `db-chats`, sending
  * with `fetch`. Each tab has its own; tabs share the databases.
+ *
+ * An explicit `fetch` pins that transport for every request; without one,
+ * each request re-reads `globalThis.fetch`, so a transport installed at any
+ * moment (pasted into devtools, a bookmarklet, a late dynamic import, an
+ * injected script) carries every request after it.
+ *
+ * The Settings "Module URL" field loads a custom transport through this
+ * seam: the module installs itself by replacing `globalThis.fetch`.
  */
-export function client({ db = "ddd", fetch = globalThis.fetch } = {}) {
+export function client({ db = "ddd", fetch } = {}) {
   const store = createStore(db, "keyval");
   const chatsDb = createStore(`${db}-chats`, "chats");
 
@@ -95,8 +104,12 @@ export function client({ db = "ddd", fetch = globalThis.fetch } = {}) {
 
   // Send a ddd-wasm request to `server`; read the response with `read`.
   async function call(server, req, read) {
+    // Resolved per request: an explicit `fetch` pins a transport; without
+    // one, globalThis.fetch is re-read each time, so a transport installed
+    // at any moment carries every request after it.
+    const send = fetch ?? globalThis.fetch;
     const init = { method: req.method, headers: req.headers, body: req.body, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000) };
-    const r = await fetch(server.replace(/\/+$/, "") + req.path, init);
+    const r = await send(server.replace(/\/+$/, "") + req.path, init);
     return read(r.status, r.headers, new Uint8Array(await r.arrayBuffer()));
   }
 
@@ -213,6 +226,13 @@ export function client({ db = "ddd", fetch = globalThis.fetch } = {}) {
         throw new RangeError("Enter a whole number of seconds within the allowed range.");
       }
       await set("poll-seconds", seconds, store);
+    },
+
+    /** The saved custom transport's module URL, or "" when none is saved. */
+    transport: async () => (await get("transport", store)) ?? "",
+    /** Save the module URL of a custom transport, or "" for none. */
+    async setTransport(url) {
+      await set("transport", transportUrl(url), store);
     },
 
     /** Local display names, keyed by a member's identity, never by author. */
