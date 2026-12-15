@@ -73,6 +73,12 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# Crane's dependency-only derivation compiles placeholder crate sources, so
+# Cargo cannot see the real dependency uses and reports false positives here.
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+unused_workspace_package_fields = "allow"
+
 [profile.release]
 lto = "thin"
 
