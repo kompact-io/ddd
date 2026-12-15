@@ -27,6 +27,9 @@ const paths = {
   stop: "M6 6h12v12H6Z",
   copy: "M8 8h12v12H8Zm8-4H4v12",
   text: "M4 5h16M4 10h16M4 15h16M4 20h10",
+  invite: "M3 12h12m-4-4 4 4-4 4M16 4h5v16h-5",
+  accept: "M21 12H9m4-4-4 4 4 4M8 4H3v16h5",
+  ping: "M5.5 13a9.5 9.5 0 0 1 13 0M8.6 15.7a5.1 5.1 0 0 1 6.8 0M12 18.2h.01",
 };
 </script>
 

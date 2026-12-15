@@ -26,14 +26,10 @@ export function routeFromHash(hash) {
   const key = identifier(chat?.[1]);
   if (key) {
     if (!chat[2]) return { view: "chat", key };
-    const invite = chat[2] === "exchange"
-      ? params.get("mode") === "return" ? "return" : "add"
-      : params.get("invite");
+    // Old admin and exchange links, and the retired ?invite= pages, all
+    // land on Chat Settings: the invite flow lives there now.
     const withId = identifier(params.get("with"));
-    if (["add", "check", "return"].includes(invite) && (!params.has("with") || (withId && invite !== "return"))) {
-      return { view: "chat-settings", key, invite, withId };
-    }
-    return { view: "chat-settings", key };
+    return withId ? { view: "chat-settings", key, withId } : { view: "chat-settings", key };
   }
 
   const contactId = identifier(path.match(/^\/contacts\/([^/]+)$/)?.[1]);
@@ -41,7 +37,7 @@ export function routeFromHash(hash) {
   return { view: "chats" };
 }
 
-export function routeHash({ view, key, contactId, from, invite, withId }) {
+export function routeHash({ view, key, contactId, from, withId }) {
   const params = new URLSearchParams();
   let path = paths[view];
   if (key) path = `${paths.chats}/${key}${view === "chat-settings" ? "/settings" : ""}`;
@@ -49,7 +45,6 @@ export function routeHash({ view, key, contactId, from, invite, withId }) {
     path = `${paths.contacts}/${contactId}`;
     if (from) params.set("from", from);
   }
-  if (invite) params.set("invite", invite);
   if (withId) params.set("with", withId);
   return `#${path}${params.size ? `?${params}` : ""}`;
 }
@@ -58,9 +53,6 @@ export function availableRoute(route, chats, contacts) {
   if (route.key) {
     const chat = chats.find((c) => c.key === route.key);
     if (!chat) return { view: "chats" };
-    if (route.invite && (chat.archived || !chat.writable)) {
-      return { view: "chat-settings", key: chat.key };
-    }
   }
   if (route.contactId) {
     if (!contacts.includes(route.contactId)) return { view: "contacts" };

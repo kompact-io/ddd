@@ -10,6 +10,7 @@ export const eventLabels = Object.freeze({
   copied: "Link or verifying ID copied",
   clipboard: "Clipboard unavailable; manual copy offered",
   published: "Message published to server",
+  shared: "Invite or reply link published",
   sendFailed: "Message publish failed",
   sendBad: "Publish blocked by a verification failure",
   unreachable: "Refresh incomplete: a server request failed",

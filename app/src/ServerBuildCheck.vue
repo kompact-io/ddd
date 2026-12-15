@@ -1,12 +1,13 @@
 <script setup>
 import { onUnmounted, ref, watch } from "vue";
+import IconButton from "./IconButton.vue";
 import { checkServerBuild } from "./server-info.js";
 
 const props = defineProps({
   server: String,
   label: { type: String, required: true },
 });
-const result = ref(null);
+const emit = defineEmits(["notice"]);
 const pending = ref(false);
 let active;
 
@@ -14,10 +15,26 @@ function clear() {
   active?.abort();
   active = undefined;
   pending.value = false;
-  result.value = null;
 }
 watch(() => props.server, clear, { flush: "sync" });
 onUnmounted(clear);
+
+// The response goes out as a toast. Say Ok or Fail first; a version
+// mismatch is usually no issue for the user, so it stays an Ok with the
+// values kept short rather than a warning.
+const short = (value) => (value.length > 9 ? `${value.slice(0, 8)}…` : value);
+
+function pingMessage(result) {
+  switch (result.status) {
+    case "match": return `Ok: ${props.label} build matches the app.`;
+    case "unknown": return `Ok: ${props.label} reachable; build revision unknown.`;
+    case "unavailable": return `Fail: ${props.label} unreachable or has no build info.`;
+    default:
+      return `Ok: ${props.label} build differs (${result.differences
+        .map(({ field, local, server }) => `${field.toLowerCase()} ${short(local)} vs ${short(server)}`)
+        .join("; ")}).`;
+  }
+}
 
 async function check() {
   clear();
@@ -25,31 +42,14 @@ async function check() {
   pending.value = true;
   const checked = await checkServerBuild(props.server, { signal: request.signal });
   if (request !== active) return;
-  result.value = checked;
-  pending.value = false;
   active = undefined;
+  pending.value = false;
+  emit("notice", pingMessage(checked));
 }
 </script>
 
 <template>
-  <div class="stack">
-    <div class="actions">
-      <button type="button" :disabled="!server || pending" @click="check">Check {{ label }} build</button>
-    </div>
-    <div role="status">
-      <p v-if="pending">Checking {{ label }}…</p>
-      <p v-else-if="result?.status === 'match'">Build matches the app.</p>
-      <p v-else-if="result?.status === 'unavailable'">Build not verified (build info unavailable).</p>
-      <p v-else-if="result?.status === 'unknown'">Build not verified (unknown revision).</p>
-      <template v-else-if="result?.status === 'warning'">
-        <p><strong>Warning:</strong> The server reports a different build.</p>
-        <ul>
-          <li v-for="{ field, local, server } in result.differences" :key="field">
-            {{ field }}: app <code>{{ local }}</code>, server <code>{{ server }}</code>
-          </li>
-        </ul>
-        <p v-if="!result.revisionVerified">Git revision not verified (unknown revision).</p>
-      </template>
-    </div>
+  <div class="actions">
+    <IconButton icon="ping" :label="pending ? 'Pinging…' : 'Ping'" :aria-busy="pending" :disabled="!server || pending" @click="check" />
   </div>
 </template>

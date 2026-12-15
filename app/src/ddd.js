@@ -41,15 +41,37 @@ const pollError = (author, e) => ({
   ...(badResponse(e) ? { bad: true } : {}),
 });
 
+// Canonical base64url without padding, the raw-bytes form of
+// docs/pattern-read-sharing.md: the encoding for anything shared out of
+// band instead of through a read share.
+function b64url(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function oobBytes(code) {
+  if (code.length % 4 === 1 || !/^[A-Za-z0-9_-]+$/.test(code)) throw new Error("not a DDD code");
+  const binary = atob(code.replaceAll("-", "+").replaceAll("_", "/"));
+  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+}
+
+// A share code is the `ddd:v1:read:` URI, or the bare 86-character cap.
+// Anything else is out-of-band bytes.
+const isLinkText = (text) => /^ddd:v1:read:/i.test(text) || (text.length === 86 && /^[A-Za-z0-9_-]+$/.test(text));
+
 /**
  * A chat as stored, under your author in it:
- * { name, createdAt, lastUpdated?, archived?, state: Uint8Array, log: [entry], status: { [author]: { bad, note } } }
+ * { name, createdAt, lastUpdated?, archived?, invite?, state: Uint8Array, log: [entry], status: { [author]: { bad, note } } }
  * `archived` is local metadata; a missing flag means the chat is active.
  * `lastUpdated` is the local time (Unix milliseconds) of a successful poll.
- * where an entry is { from (an author, or null: you), text, time, rx } for a
- * message, or with `note: true` for a note; `rx` orders entries received
- * at the same `time`. `status` holds a member's bad data (until they are
- * read cleanly) and what is missing of theirs now.
+ * `invite` is the latest invite link published here: { code, server, at },
+ * kept only so Chat Settings can show it again; the share expires
+ * server-side regardless. where an entry is { from (an author, or null:
+ * you), text, time, rx } for a message, or with `note: true` for a note;
+ * `rx` orders entries received at the same `time`. `status` holds a
+ * member's bad data (until they are read cleanly) and what is missing
+ * of theirs now.
  */
 const blank = (name, chat) => ({ name, createdAt: Date.now(), state: chat.toBytes(), log: [], status: {} });
 
@@ -128,6 +150,12 @@ export function client({ db = "ddd", fetch } = {}) {
     const server = serverUrl(route);
     const op = await run(server, link.fetch(await caps(server), now()));
     return { server, bytes: op.result() };
+  }
+
+  /** A read share fetched from its server, or out-of-band bytes as they are. */
+  async function shareBytes(code, fallback) {
+    const text = String(code).trim();
+    return isLinkText(text) ? readShare(text, fallback) : { server: null, bytes: oobBytes(text) };
   }
 
   async function publishShare(server, bytes, hint) {
@@ -316,14 +344,30 @@ export function client({ db = "ddd", fetch } = {}) {
 
     async publishCode(key, shareServer, { roster = false, reply = false } = {}) {
       const { c } = await writableChat(key);
-      return publishShare(serverUrl(shareServer || c.server),
+      const share = serverUrl(shareServer || c.server);
+      const code = await publishShare(share,
         reply ? c.replyBytes() : c.inviteBytes(roster), reply ? "chat.reply" : "chat.invite");
+      if (!reply) {
+        // Keep the latest invite link locally, so Chat Settings can show
+        // it again after a reload until it expires on the share server.
+        await update(key, (rec) => {
+          if (!rec) throw new Error("No such chat here.");
+          return { ...rec, invite: { code, server: share, at: Date.now() } };
+        }, chatsDb);
+      }
+      return code;
+    },
+
+    /** The invite itself as base64url text, shared with no server. */
+    async oobInvite(key, roster = false) {
+      const { c } = await writableChat(key);
+      return b64url(c.inviteBytes(roster));
     },
 
     /** Check an invite without changing the local roster. */
     async previewInvite(code, shareServer, expectedId) {
       const id = await identity();
-      const { server, bytes } = await readShare(code, shareServer);
+      const { server, bytes } = await shareBytes(code, shareServer);
       if (!bytes) return null;
       const invite = Invite.fromBytes(bytes);
       const inviter = viewMember(invite.inviter);
@@ -350,7 +394,9 @@ export function client({ db = "ddd", fetch } = {}) {
           badRoster++;
         }
       }
-      return { invite, inviter, roster, badRoster, chatServer, shareServer: server, ownId: id.id, expectedId };
+      // An out-of-band invite names no share server; the reply share goes
+      // to the chat server instead.
+      return { invite, inviter, roster, badRoster, chatServer, shareServer: server ?? chatServer, ownId: id.id, expectedId };
     },
 
     /** Explicitly accept an inviter and any selected roster entries. */
@@ -385,7 +431,7 @@ export function client({ db = "ddd", fetch } = {}) {
     /** Check a reply before offering to accept it in this chat. */
     async previewReply(key, code, shareServer, expectedId) {
       const { id, c } = await writableChat(key);
-      const { bytes } = await readShare(code, shareServer);
+      const { bytes } = await shareBytes(code, shareServer);
       if (!bytes) return null;
       const member = c.checkMember(bytes);
       if (member.author === c.author) throw new Error("That is your own reply.");

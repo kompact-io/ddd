@@ -312,7 +312,7 @@ describe.each(backends)("a chat on %s", (_, backend, server, shareServer = serve
     const { net, alice, ak } = await pair();
     const code = await alice.publishCode(ak);
     await expect(alice.previewInvite(code)).rejects.toThrow(/your own invite/);
-    await expect(alice.previewInvite("hello")).rejects.toThrow(/not a read share code/);
+    await expect(alice.previewInvite("hello")).rejects.toThrow(/not a DDD code/);
     let offline = false;
     const carol = client({ db: fresh("carol"), fetch: (...args) => offline ? Promise.reject(new Error("offline")) : net.fetch(...args) });
     await carol.generateSigningKey();
@@ -337,7 +337,7 @@ describe.each(backends)("a chat on %s", (_, backend, server, shareServer = serve
     const { net, alice, bob, ak, bk, bob2 } = await pair();
     const other = await alice.start("another chat", server);
     const bobCode = await bob.publishCode(bk, undefined, { reply: true });
-    await expect(alice.previewReply(other, await bob.id())).rejects.toThrow(/not a read share code/);
+    await expect(alice.previewReply(other, await bob.id())).rejects.toThrow(/not a chat certificate/);
     await expect(alice.previewReply(other, bobCode)).rejects.toThrow(/certificate/);
     expect((await alice.chat(other)).members).toEqual([]);
     expect((await alice.chats()).length).toBe(2);
@@ -459,6 +459,73 @@ describe.each(backends)("a chat on %s", (_, backend, server, shareServer = serve
     expect(full.roster.map((m) => m.author)).toEqual([bk]);
     await charlie.acceptInvite(full, "lunch", [bk]);
     expect((await charlie.chat(key)).members.map((m) => m.id)).toEqual([await alice.id(), await bob.id()]);
+  });
+
+  test("out-of-band invites and replies need no share server", async () => {    const fetch = vi.fn(backend());
+    const alice = client({ db: fresh("alice"), fetch });
+    const bob = client({ db: fresh("bob"), fetch });
+    await Promise.all([alice.generateSigningKey(), bob.generateSigningKey()]);
+    const ak = await alice.start("lunch", server);
+
+    // Reading and checking an out-of-band invite makes no request, and the
+    // reply share still lands on the chat server.
+    fetch.mockClear();
+    const offer = await bob.previewInvite(await alice.oobInvite(ak));
+    expect(offer).toMatchObject({ chatServer: server, shareServer: server });
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(alice.previewInvite(await alice.oobInvite(ak))).rejects.toThrow(/your own invite/);
+    const { key: bk, reply } = await bob.acceptInvite(offer, "lunch");
+    expect(new Set(fetch.mock.calls.map(([url]) => new URL(url).origin))).toEqual(new Set([server]));
+    await acceptReply(alice, ak, reply);
+    expect((await alice.chat(ak)).members.map((m) => m.id)).toEqual([await bob.id()]);
+
+    // The roster option applies to the out-of-band invite too.
+    const carol = client({ db: fresh("carol"), fetch });
+    await carol.generateSigningKey();
+    const withRoster = await carol.previewInvite(await alice.oobInvite(ak, true));
+    expect(withRoster.roster.map((m) => m.id)).toEqual([await bob.id()]);
+    const { key: ck } = await carol.acceptInvite(withRoster, "lunch", [bk]);
+    expect((await carol.chat(ck)).members.map((m) => m.id)).toEqual([await alice.id(), await bob.id()]);
+
+    // An out-of-band reply, as the CLI's accept-intro takes it: the cert
+    // itself, checked with no request, accepted in the joiner's own chat.
+    const dave = client({ db: fresh("dave"), fetch });
+    await dave.generateSigningKey();
+    const plain = await dave.previewInvite(await alice.oobInvite(ak));
+    const { key: dk } = await dave.acceptInvite(plain, "lunch", []);
+    const bobId = new Identity(new Uint8Array(await (await bob.signingKeyFile(await bob.id())).arrayBuffer()));
+    const cert = Buffer.from(Chat.fromBytes(bobId, (await bob.chat(bk)).state).replyBytes()).toString("base64url");
+    fetch.mockClear();
+    const oobReply = await dave.previewReply(dk, cert);
+    expect(oobReply.id).toBe(await bob.id());
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(dave.acceptMember(dk, oobReply)).resolves.toBe(true);
+  });
+
+  test("the latest published invite link is kept on the chat record", async () => {
+    const fetch = backend();
+    const db = fresh("invite-record");
+    const alice = client({ db, fetch });
+    await alice.generateSigningKey();
+    const ak = await alice.start("lunch", server);
+    expect((await alice.chat(ak)).invite).toBeUndefined();
+
+    // The link, its share server and the publish time survive a reload.
+    const code = await alice.publishCode(ak, shareServer);
+    const reloaded = await client({ db, fetch }).chat(ak);
+    expect(reloaded.invite).toMatchObject({ code, server: shareServer });
+    expect(reloaded.invite.at).toBeGreaterThan(Date.now() - 60_000);
+
+    // A reply link published at join isn't kept, and the join's fresh
+    // invite link replaces the one above.
+    const bobDb = fresh("bob");
+    const bob = client({ db: bobDb, fetch });
+    await bob.generateSigningKey();
+    const { key: bk } = await join(alice, ak, bob);
+    expect((await client({ db: bobDb, fetch }).chat(bk)).invite).toBeUndefined();
+    const after = await client({ db, fetch }).chat(ak);
+    expect(after.invite).toMatchObject({ server, at: expect.any(Number) });
+    expect(after.invite.code).not.toBe(code);
   });
 });
 

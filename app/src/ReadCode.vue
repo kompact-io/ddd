@@ -26,7 +26,7 @@ function read(text) {
       @result="(text) => active && scanning && read(text)"
       @error="() => { if (active && scanning) { scanning = false; $emit('camera'); } }"
     />
-    <label for="read-code">Or paste the {{ kind }} link</label>
+    <label for="read-code">Or paste the {{ kind }} link or code</label>
     <textarea
       id="read-code" v-model="pasted" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off"
       placeholder="ddd:v1:read:…" :disabled="busy" @input="$emit('clear')"

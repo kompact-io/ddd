@@ -15,11 +15,7 @@ describe("hash routes", () => {
     "#/chats/join",
     `#/chats/${key}`,
     `#/chats/${key}/settings`,
-    `#/chats/${key}/settings?invite=add`,
-    `#/chats/${key}/settings?invite=add&with=${contactId}`,
-    `#/chats/${key}/settings?invite=check`,
-    `#/chats/${key}/settings?invite=check&with=${contactId}`,
-    `#/chats/${key}/settings?invite=return`,
+    `#/chats/${key}/settings?with=${contactId}`,
     "#/contacts",
     "#/contacts/new",
     `#/contacts/${contactId}`,
@@ -37,15 +33,17 @@ describe("hash routes", () => {
     }
   });
 
-  it("does not turn an invalid targeted exchange into an unrestricted one", () => {
+  it("drops an invalid targeted contact", () => {
     expect(routeFromHash(`#/chats/${key}/settings?invite=add&with=nope`)).toEqual({ view: "chat-settings", key });
+    expect(routeFromHash(`#/chats/${key}/settings?with=nope`)).toEqual({ view: "chat-settings", key });
   });
 
   it("redirects old admin and exchange links to Chat Settings", () => {
     expect(routeHash(routeFromHash(`#/chats/${key}/admin`))).toBe(`#/chats/${key}/settings`);
-    expect(routeHash(routeFromHash(`#/chats/${key}/admin?invite=return`))).toBe(`#/chats/${key}/settings?invite=return`);
-    expect(routeHash(routeFromHash(`#/chats/${key}/exchange?mode=return`))).toBe(`#/chats/${key}/settings?invite=return`);
-    expect(routeHash(routeFromHash(`#/chats/${key}/exchange?with=${contactId}`))).toBe(`#/chats/${key}/settings?invite=add&with=${contactId}`);
+    expect(routeHash(routeFromHash(`#/chats/${key}/admin?invite=return`))).toBe(`#/chats/${key}/settings`);
+    expect(routeHash(routeFromHash(`#/chats/${key}/exchange?mode=return`))).toBe(`#/chats/${key}/settings`);
+    expect(routeHash(routeFromHash(`#/chats/${key}/exchange?with=${contactId}`))).toBe(`#/chats/${key}/settings?with=${contactId}`);
+    expect(routeHash(routeFromHash(`#/chats/${key}/settings?invite=check`))).toBe(`#/chats/${key}/settings`);
   });
 
   it("resolves missing local records to their lists", () => {
@@ -59,11 +57,9 @@ describe("hash routes", () => {
     expect(availableRoute(route, [], [contactId])).toEqual({ ...route, from: null });
   });
 
-  it("keeps Chat Settings open without an unavailable invite", () => {
-    const route = { view: "chat-settings", key, invite: "add" };
+  it("keeps Chat Settings for archived chats", () => {
+    const route = { view: "chat-settings", key };
     expect(availableRoute(route, [chat], [])).toEqual(route);
-    for (const unavailable of [{ ...chat, archived: true }, { ...chat, writable: false }]) {
-      expect(availableRoute(route, [unavailable], [])).toEqual({ view: "chat-settings", key });
-    }
+    expect(availableRoute(route, [{ ...chat, archived: true }], [])).toEqual(route);
   });
 });
