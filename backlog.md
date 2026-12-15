@@ -7,18 +7,7 @@ up.
 
 ## Next
 
-1. **Transport UI: a persistent host.** The `<ddd-transport>` host
-   lives only while the Settings tab is open, so a transport's portal
-   is unreachable mid-chat — exactly where its consent and state
-   belong. Keep one host mounted for the app's whole lifetime (one
-   element, not one per screen), and show outside Settings that a
-   transport is loaded — the saved module URL is all the app knows; it
-   never inspects the module. Everything inside the host stays the
-   transport's: ddd's own signing-key UI is a different key and not
-   part of this. Update the README "Custom transport" section and the
-   Settings help to match. The knob's papercuts (query strings,
-   cross-tab refresh, the startup race) stay out of scope.
-2. **Deploy.** Ask the user which host runs `ddd-server` (none named
+1. **Deploy.** Ask the user which host runs `ddd-server` (none named
    yet), then serve the app on Pages pointed at it. Verify the CI and Pages
    workflows on GitHub on the way.
 
@@ -46,15 +35,21 @@ For the user.
 
 **Transport seam (payment)**
 
-From the payer-widget round: `payer-widget.md` and
-`ddd-transport-seam.md` (subbit's proposal) plus `demo-widget/` (their
-reference widget), untracked at the repo root. Ask 1 landed (f076cc5):
-`client({ fetch })` resolves the transport per call, so a wrapper
-installed at any moment carries every request after it. The knob and the
-host element landed (1169490): Settings → Transport loads a wrapper
-module by URL (`transport.js`), and `<ddd-transport>` is the always-empty
-host a wrapper's portal may mount into (it lives only while the Settings
-tab is open — README "Transport wrappers"). Left:
+The transport widget round landed (through f0ed788): the README's
+"Custom transport" section defines the module interface —
+install-on-import with per-request resolution, the pinned
+`DddTransport` call profile, the optional `install()`/`uninstall()`
+lifecycle (clearing the knob asks a loaded module to leave; a cached
+re-save reinstalls), the two hosts (`<ddd-transport>` for terse status
+in the masthead, `<ddd-transport-settings>` for a module's controls
+under Settings → Transport; both live for the app's whole lifetime,
+one element moved, never re-created), and the transparency norm (act
+only on your method-and-path scope; forward every other request
+untouched, the same init by identity).
+`app/public/demoCustomTransport.js` is the worked example: its own
+WebCrypto Ed25519 key, managed in the settings host, signing each
+in-scope PUT's `PAY4PUT` header. Proposals untracked at the root:
+`payer-widget.md`, `ddd-transport-seam.md`, `demo-widget/`. Left:
 
 - **Ask 2**: package `client` importable in the browser and Node
   (lib-mode app build or a `ddd-client-js` artifact), so harnesses and
@@ -63,19 +58,27 @@ tab is open — README "Transport wrappers"). Left:
 - **Cross-origin**: allow and expose the `subbit` header in
   `crates/server/src/lib.rs`'s CORS layer; same-origin deployments need
   nothing.
-- App transport papercuts (from the knob round): `transportUrl`
-  rejects query strings, so a cache-busting module URL
-  (`wrapper.mjs?v=2`) is refused; another tab's save doesn't refresh
-  this tab's Settings display until reload (same as the server field);
-  the startup import races the first poll, so a wrapper may miss it.
+- The knob's papercuts (predating the round): `transportUrl` rejects
+  query strings, so a cache-busting module URL is refused; another
+  tab's save doesn't refresh this tab's Settings display until reload
+  (same as the server field); the startup import races the first poll,
+  so a wrapper may miss it.
+- A manual browser/phone pass of the widget (no browser in the dev
+  sandbox): the keycard's look, the settings host's park/move
+  choreography, safe-area — and the small-screen bottom bar's tab
+  order (the nav is visually bottom but still early in DOM order).
+- The App.vue park/move and clear wiring has no node test (no
+  component harness; `@vue/test-utils` deliberately not added).
+- The demo scopes by method and path only; a payment wrapper would
+  also scope by the chosen origin (subbit's `dddWrite` does).
 - `saveServer`'s catch has an unreachable `record("storage")` after
   its `throw` (pre-existing).
 - Subbit-side widget feedback (their repo, recorded from the review):
-  `startPayer` cannot pass the portal a host `mount` — so the new
-  `<ddd-transport>` host is unreachable from their shell until they fix
-  it; an aborted consent wedges the portal and the next write
-  auto-declines; the refusal cause is on the `ViewModel`, not the thrown
-  error.
+  `startPayer` cannot pass the portal a host `mount`; an aborted
+  consent wedges the portal and the next write auto-declines; the
+  refusal cause is on the `ViewModel`, not the thrown error — plus,
+  now, adopting the two hosts and the `install()`/`uninstall()`
+  lifecycle.
 
 **Chat**
 
@@ -95,6 +98,13 @@ tab is open — README "Transport wrappers"). Left:
 
 **App**
 
+- `checkServerBuild`'s bare catch reports every failure identically
+  ("unreachable"): distinguish an invalid URL, a loaded transport's
+  rejection, genuinely unreachable, and no build info, and log the
+  cause. Found live: a loaded transport's rejection showed as "server
+  unreachable" with no network event.
+- `Chat.join` stores `invite.server` unvalidated (`ddd.js`); the
+  other chat-server write paths validate. Validate at join.
 - Test invite and reply QR scanning on two physical phones.
 - Download the local Events log as JSON Lines (`.jsonl`). Export only the
   existing event timestamps and codes, never message text, chat codes,

@@ -24,8 +24,9 @@ what to do next, open questions and follow-ups are in `backlog.md`.
 The coordinator takes the next task from `backlog.md` "Next" and owns
 that file.
 
-1. **Ask the user** before starting each task, merging, or deleting
-   branches. Don't push or merge task branches without the user.
+1. **Ask the user** before starting each task or deleting branches.
+   **Never merge to or push `main` yourself** — merging is the user's
+   alone (see 3).
 2. **Run each task** in a subagent with `isolation: "worktree"`, branching
    from `main` (or from the task it builds on, if that isn't merged). Give
    it a self-contained prompt with the text pasted in: its task from
@@ -36,11 +37,15 @@ that file.
 3. **When it comes back:** review the diff (conformance to `docs/`,
    correctness, the feature hierarchy, dependency rules); send back real
    problems. Run `nix flake check` on the branch yourself ("running 0
-   flake checks" means the agent already built that commit: fine). Merge
-   only if the user agrees.
-4. **Update on `main`:** in `backlog.md`, remove what is done, add the
-   follow-ups and open questions that came up, and order "Next"; here,
-   "Decisions" and "Infrastructure" if they changed. Commit as the user.
+   flake checks" means the agent already built that commit: fine).
+   **Never merge to `main`**: the round ends on the task branch (and
+   the user's review branch, fast-forwarded if they keep one); what
+   reaches `main`, and when, is the user's hand.
+4. **Update on the task branch:** in `backlog.md`, remove what is
+   done, add the follow-ups and open questions that came up, and order
+   "Next"; here, "Decisions" and "Infrastructure" if they changed.
+   Commit as the user; the bookkeeping rides the user's merge to
+   `main`.
 5. **Report** to the user: what was done, what was checked, open
    questions, follow-ups. End with a short prompt telling the next
    coordinator to read `AGENTS.md` and `backlog.md` and take the next

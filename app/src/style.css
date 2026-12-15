@@ -66,12 +66,12 @@ summary { cursor: pointer; color: var(--accent); font-weight: 600; }
 }
 .nav .icon { width: 1.1rem; height: 1.1rem; }
 .nav [aria-current] { border-bottom-color: var(--accent); color: var(--accent); background: var(--soft); }
-@media (max-width: 36rem) {
-  .nav button:not(.icon-only) {
-    flex-direction: column; gap: .15rem; padding-inline: .3rem; min-width: 0; font-size: .78rem;
-    white-space: normal; overflow-wrap: anywhere;
-  }
-}
+/* The transport's slot in the masthead: the host element is the
+   transport's DOM (its portal attaches a shadow root); the fallback pill
+   is ddd's, shown only until one mounts, and truncated to the URL's
+   host. */
+.transport-slot { display: inline-flex; align-items: center; min-width: 0; max-inline-size: min(30vw, 14rem); }
+.transport-slot .pill { display: inline-block; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 24rem) {
   .wordmark span { display: none; }
 }
@@ -201,3 +201,26 @@ button.danger:hover:not(:disabled) { border-color: var(--danger); background: co
 .composer textarea { min-height: 4.2rem; }
 .toast-region { position: fixed; z-index: 2; inset: auto 0 max(.75rem, env(safe-area-inset-bottom)); display: grid; justify-items: end; padding: 0 var(--gutter); pointer-events: none; }
 .toast { display: flex; align-items: center; gap: .55rem; max-width: 40rem; padding: .45rem .65rem .45rem 1rem; background: var(--surface); box-shadow: 0 .2rem 1.3rem #121c1a35; border: 1px solid var(--accent); border-radius: var(--radius); pointer-events: auto; }
+
+/* Small screens: the tab nav becomes a fixed bottom bar; the masthead
+   keeps the wordmark and the transport slot, pushed right. Main clears
+   the bar (the composer sits at the chat screen's end), the toast rides
+   above it, and the phone's gesture area stays outside both. */
+@media (max-width: 36rem) {
+  :root { --bottom-nav: 4rem; }
+  .masthead { min-height: 3.25rem; }
+  .transport-slot { margin-inline-start: auto; max-inline-size: 60vw; }
+  .nav {
+    position: fixed; inset: auto 0 0; z-index: 1;
+    padding: .25rem var(--gutter) calc(.25rem + env(safe-area-inset-bottom));
+    background: var(--surface); border-block-start: 1px solid var(--line);
+  }
+  .nav button { flex: 1 1 0; }
+  .nav button:not(.icon-only) {
+    flex-direction: column; gap: .15rem; padding-inline: .3rem; min-width: 0; font-size: .78rem;
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  .nav [aria-current] { border-block-end-color: transparent; border-block-start: 2px solid var(--accent); }
+  main { padding-block-end: calc(var(--bottom-nav) + env(safe-area-inset-bottom)); }
+  .toast-region { inset: auto 0 calc(var(--bottom-nav) + env(safe-area-inset-bottom) + .5rem); }
+}

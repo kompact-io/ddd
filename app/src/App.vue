@@ -14,7 +14,7 @@ import { render } from "./markdown.js";
 import { availableRoute, routeFromHash, routeHash } from "./routes.js";
 import { serverUrl } from "./server.js";
 import "./style.css";
-import { loadTransport, transportUrl } from "./transport.js";
+import { loadTransport, transportHost, transportUrl, unloadTransport } from "./transport.js";
 
 const ddd = client();
 const build = __DDD_BUILD__;
@@ -39,6 +39,23 @@ const server = ref("");
 const serverInputAttrs = { inputmode: "url", spellcheck: false, autocapitalize: "off", autocomplete: "off", placeholder: "https://ddd.example" };
 const transport = ref("");
 const transportInputAttrs = { inputmode: "url", spellcheck: false, autocapitalize: "off", autocomplete: "off", placeholder: "https://example.org/customTransport.js" };
+// The masthead fallback: the saved module URL's host is all the app knows
+// of a transport — never that the module loaded or works. A mounted
+// portal's shadow root replaces it.
+const transportMark = computed(() => transportHost(transport.value));
+// The transport's settings host: one element for the app's whole
+// lifetime, parked (hidden) out of sight whenever Settings → Transport
+// isn't showing it. Moving the element — never re-creating it — keeps
+// whatever a loaded module mounted inside it alive across screen
+// switches and back; a DOM move preserves shadow trees.
+const transportSettings = ref();
+const transportPark = ref();
+const transportSettingsSlot = ref();
+watch([screen, transport], ([view]) => {
+  const host = transportSettings.value;
+  const home = view === "settings" && transportSettingsSlot.value ? transportSettingsSlot.value : transportPark.value;
+  if (host && home) home.appendChild(host);
+}, { flush: "post" });
 const pollSeconds = ref(DEFAULT_POLL_SECONDS);
 const ready = ref(false);
 const fatal = ref(false);
@@ -500,6 +517,8 @@ async function saveTransport(value) {
     busy.value = false;
   }
   if (valid) await applyTransport(valid, true);
+  // The widget leaves with the knob: a cooperating module uninstalls.
+  else await unloadTransport();
 }
 
 async function saveChatServer(value) {
@@ -928,6 +947,14 @@ async function clearEvents() {
       <button class="wordmark" aria-label="DDD home" :title="iconsOnly ? 'DDD home' : undefined" :disabled="busy" @click="go('chats')">
         <img class="brand-icon" :src="brandIcon" alt="" width="32" height="32" /><span :class="{ 'visually-hidden': iconsOnly }">DDD</span>
       </button>
+      <!-- The transport's widget: one <ddd-transport> host for the app's whole
+           lifetime. A loaded module's portal attaches its own shadow root here,
+           taking over from the fallback; everything inside is the transport's. -->
+      <ddd-transport class="transport-slot">
+        <span v-if="transportMark" class="pill" :title="`Custom transport module: ${transport}`">
+          <span class="visually-hidden">Custom transport: </span>{{ transportMark }}
+        </span>
+      </ddd-transport>
       <nav class="nav" aria-label="Main">
         <IconButton v-for="[view, text] in tabs" :key="view" :icon="view" :label="text"
           :aria-current="activeTab === view ? 'page' : undefined" :disabled="busy" @click="go(view)" />
@@ -1434,13 +1461,23 @@ async function clearEvents() {
           <h2 id="transport-heading">Transport</h2>
           <InlineEdit label="Module URL" :value="transport" :display="transport || 'Not set'" :save="saveTransport" :disabled="busy"
             :input-attrs="transportInputAttrs" />
-          <!-- An empty host a transport’s portal may mount into. The transport owns everything inside it. -->
-          <ddd-transport></ddd-transport>
+          <!-- A loaded module's persistent settings live in this host; the app
+               renders nothing inside it. The host element itself is parked out
+               of sight whenever this screen is closed, so a module's mounted
+               shadow tree survives screen switches. -->
+          <div v-if="transport" ref="transportSettingsSlot" class="transport-settings-slot"></div>
           <details class="help">
             <summary>What loads from here?</summary>
             <p>Loading a module here runs third-party code that can see and carry every ddd request, reads and writes
               both. Enter a URL only if you trust it. The module installs itself; it loads on save and at each app
-              start. Clearing the field stops future loads, but a module already loaded stays until the page reloads.</p>
+              start. Clearing the field stops future loads and asks the loaded module to uninstall — one that can’t
+              keeps running until the page reloads.</p>
+            <p>A loaded module may show its status in the top bar’s <code>&lt;ddd-transport&gt;</code> host (until one
+              mounts, that host shows the saved URL’s host) and its settings in this panel’s
+              <code>&lt;ddd-transport-settings&gt;</code> host, each in its own closed shadow root. Everything inside
+              both is the transport’s. The README’s “Custom transport” section defines the module interface.</p>
+            <p>To try one, load this app’s own demo: this origin’s <code>/demoCustomTransport.js</code>. It tags writes
+              and shows its panel in the host.</p>
             <p>Reference implementation: <a href="https://github.com/kompact-io/subbit-xyz" target="_blank"
               rel="noopener">subbit</a> — its <code>docs/design/payer-widget.md</code> is the widget’s design.</p>
           </details>
@@ -1486,6 +1523,11 @@ async function clearEvents() {
       </template>
     </template>
   </main>
+
+  <!-- The transport's settings host, parked out of sight: the watcher above
+       moves this one element into Settings → Transport and back. A DOM move
+       keeps a mounted module's shadow tree intact; Vue never re-creates it. -->
+  <div ref="transportPark" hidden><ddd-transport-settings ref="transportSettings"></ddd-transport-settings></div>
 
   <div class="toast-region" role="status">
     <div v-if="toast" class="toast">
