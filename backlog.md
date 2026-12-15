@@ -7,7 +7,18 @@ up.
 
 ## Next
 
-1. **Deploy.** Ask the user which host runs `ddd-server` (none named
+1. **Transport UI: a persistent host.** The `<ddd-transport>` host
+   lives only while the Settings tab is open, so a transport's portal
+   is unreachable mid-chat — exactly where its consent and state
+   belong. Keep one host mounted for the app's whole lifetime (one
+   element, not one per screen), and show outside Settings that a
+   transport is loaded — the saved module URL is all the app knows; it
+   never inspects the module. Everything inside the host stays the
+   transport's: ddd's own signing-key UI is a different key and not
+   part of this. Update the README "Custom transport" section and the
+   Settings help to match. The knob's papercuts (query strings,
+   cross-tab refresh, the startup race) stay out of scope.
+2. **Deploy.** Ask the user which host runs `ddd-server` (none named
    yet), then serve the app on Pages pointed at it. Verify the CI and Pages
    workflows on GitHub on the way.
 
