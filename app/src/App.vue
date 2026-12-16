@@ -159,17 +159,21 @@ onMounted(async () => {
   try {
     server.value = await ddd.server();
     await reload();
-    ready.value = true;
   } catch {
     fatal.value = true;
+    return;
   }
-  // A saved transport loads (or fails) on its own; it never gates startup.
+  // A saved transport loads before the first request, so it sees them
+  // all. A slow one holds startup for at most 5 s, then loads on its own.
   try {
     transport.value = await ddd.transport();
   } catch {
-    return;
+    // No saved transport.
   }
-  if (transport.value) applyTransport(transport.value);
+  if (transport.value) {
+    await Promise.race([applyTransport(transport.value), new Promise((r) => setTimeout(r, 5000))]);
+  }
+  ready.value = true;
 });
 watch([ready, myId, pollSeconds], ([loaded, id, seconds], _, onCleanup) => {
   if (!loaded || !id || seconds === 0) return;
@@ -983,7 +987,7 @@ async function clearEvents() {
       </section>
     </template>
     <p v-else-if="fatal" class="banner bad" role="alert">DDD couldn’t open local storage. Check that this browser allows site storage and reload.</p>
-    <p v-else-if="!ready" class="muted" role="status">Opening local storage…</p>
+    <p v-else-if="!ready" class="muted" role="status">Starting…</p>
     <section v-else-if="!myId" class="panel stack">
       <h1 ref="heading" tabindex="-1">Set up your identity</h1>
       <p>Generate a signing key or import a raw 32-byte signing key file.</p>

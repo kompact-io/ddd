@@ -74,6 +74,9 @@ Delete finished worktrees under `.claude/worktrees/` and their
   `chat`). A feature depends only on the features of the docs it depends
   on; `cli` and `wasm` sit on top. The `ddd-client-features` check builds
   and tests each feature alone: keep it in step.
+- Keep commentary focused, relevant and terse: code comments, docs,
+  commit messages and reports alike. Say what the reader needs and
+  stop; less is often more.
 - Words as in `docs/`: author, signing key / verifying key (never
   public/private key), seed, read cap / write cap, pointer, target, entry.
 - Dependencies: all declared in the root `[workspace.dependencies]`;

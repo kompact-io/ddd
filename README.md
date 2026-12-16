@@ -113,30 +113,23 @@ seconds).
 
 ## Custom transport
 
-A transport is third-party code wrapping the platform `fetch` —
-payment, rate limiting, telemetry, auth, anything. This section defines
-the whole module interface;
-`app/public/demoCustomTransport.js` is its worked example.
+A transport is an ES module that wraps the platform `fetch`: payment,
+rate limiting, telemetry, auth. Settings → Transport holds its URL.
+Worked example: `app/public/demoCustomTransport.js`.
 
-**Install.** A transport is an ES module, and *importing it installs
-it*: the app runs `await import(url)` on save and at each app start,
-and the module's top-level code wraps `globalThis.fetch`. The app
-resolves `globalThis.fetch` per request, so one install carries every
-request after it. A module MAY also export two lifecycle hooks, the
-only exports the app ever calls. `install()`: the app calls it after
-the import — the module map caches a URL, so saving a URL again
-after a clear re-imports nothing and top-level code doesn't re-run,
-which makes `install()` a cached module's only way back in; it must
-be idempotent, and a module that self-installs at top level and
-exports nothing behaves as today. `uninstall()`: the app calls it
-when the knob is cleared, and before loading a different URL, so the
-new module wraps a clean fetch — best effort, restoring what it
-wrapped and removing its UI; a module without one keeps stacking, as
-today. The app remembers only the namespace it imported through the
-knob, and swallows `uninstall()` errors: clearing the field never
-fails.
+**Install.** Importing the module installs it: its top-level code
+wraps `globalThis.fetch`. The app imports it on save and at each
+start, and reads `globalThis.fetch` per request. Two optional exports,
+the only ones the app calls:
 
-**The call.** Every protocol request goes through one profile:
+- `install()`: called after every import. A URL is imported only once
+  per page, so this is how a cleared and re-saved module comes back.
+  Idempotent.
+- `uninstall()`: called when the URL is cleared or replaced. Restore
+  the wrapped `fetch` and empty your UI. Errors are ignored. Without
+  it, the module stays until the page reloads.
+
+**Call.** Every protocol request has this profile:
 
 ```ts
 type DddTransport = (
@@ -151,58 +144,45 @@ type DddTransport = (
 ) => Promise<Response>; // exactly one final response per call
 ```
 
-**The traffic.** `GET /ddd/v1/` (capabilities) and `GET`/`HEAD`/`PUT`
-on `/ddd/v1/{b,r}/<43>`. Only PUTs mutate. Expect repeat writes: the
-app retries compare-and-set conflicts, so tagging or paying twice is
-correct behaviour.
+**Traffic.** `GET /ddd/v1/` and `GET`/`HEAD`/`PUT` on
+`/ddd/v1/{b,r}/<43>`. The app retries compare-and-set conflicts, so
+expect repeat PUTs.
 
-**Its freedom.** Throw before any round — the app surfaces the error;
-the operation ends and changes nothing. Run several HTTP rounds
-internally and return exactly one final `Response`: a payment dialect
-collapses its 402 into the retry, and the app must never see an
-intermediate status. Add its own headers — the CORS preflight that
-causes is the wrapper's concern, as the demo's comments note. And be
-transparent: act only on the narrowest scope — the method, then the
-path form — and forward every other request untouched, the same
-`init` by identity; a wrapper that rejects a request which isn't its
-own breaks the app around it.
+**Rules.**
 
-**Its UI.** Two hosts, two purposes, both by closed shadow root with
-every node and style inside. Status on `<ddd-transport>`: mounted in
-the masthead, between the logo and the tab nav, for the app's whole
-lifetime (on small screens, at the top bar's right end, with the tab
-nav on a fixed bottom bar) — display only, carrying a terse summary
-of the actually relevant state; details and controls belong in the
-settings host. Settings on
-`<ddd-transport-settings>`: inside Settings → Transport, below the
-knob; the app parks it out of view when Settings is closed, moving
-the element — never re-creating it — so a module's mounted shadow
-tree survives every screen switch. A module with nothing to
-configure needs only the status host; `uninstall()` empties both.
-No host found → float your own element; a mid-use prompt (a payer's
-consent, say) may float too — Settings is not always open. ddd
-renders nothing of the transport's inside either host — at most the
-saved URL's host as a fallback on the status host, which the shadow
-root's takeover replaces. That takeover is one-way: an attached
-shadow root keeps the host's light DOM from rendering, so after an
-`uninstall` empties its roots the slots are simply blank — no
-fallback pill returns while a stopped module's root is attached (a
-cleared URL hides it anyway).
+- Act only on your own scope (method, then path). Forward everything
+  else untouched, with the same `init`.
+- You may throw before any round: the operation ends and changes
+  nothing.
+- You may run several HTTP rounds, but return one final `Response`.
+  The app must never see an intermediate status such as a 402.
+- You may add headers. A cross-origin server must then allow them
+  (CORS).
 
-**Its state.** All the module's own. ddd stores only the module URL
-(the Settings → Transport knob) and never inspects a loaded module. A
-module's secrets are its own ceremony — ddd offers no storage for
-them, by design.
+**UI.** Two hosts, each for a closed shadow root. Both live for the
+app's lifetime; `uninstall()` empties them.
 
-**Trust.** A loaded module runs in the app and sees every request —
-only enter a URL you trust. Clearing the field stops future loads and
-asks the loaded module to `uninstall()` if it exports one; without
-one it stays until the page reloads.
+- `<ddd-transport>` in the masthead: status only, terse.
+- `<ddd-transport-settings>` in Settings → Transport: details and
+  controls.
 
-Reference wrappers: the in-repo demo
-[`demoCustomTransport.js`](app/public/demoCustomTransport.js) (safe to
-run) and [subbit](https://github.com/kompact-io/subbit-xyz), a real
-payment wrapper (`docs/design/payer-widget.md`).
+With no host, or for a prompt mid-use (such as a payer's consent),
+float your own element.
+
+**State.** A module may keep state that outlives reloads (a channel,
+a key, a counter) in the origin's site storage (`localStorage`,
+IndexedDB), under names of its own; the `ddd` prefix is reserved.
+All tabs share it. Whether `uninstall()` keeps or erases it is the
+module's choice. Site storage is readable by any script in the
+origin and stored in the clear: wrap secrets under a non-extractable
+`CryptoKey` in IndexedDB to protect them at rest.
+
+**Trust.** The module runs in the app and sees every request. Only
+load a URL you trust.
+
+Reference wrappers: the demo
+[`demoCustomTransport.js`](app/public/demoCustomTransport.js) and
+[subbit](https://github.com/kompact-io/subbit-xyz), a payment wrapper.
 
 ## Layout
 

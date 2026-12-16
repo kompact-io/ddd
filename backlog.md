@@ -35,34 +35,35 @@ For the user.
 
 **Transport seam (payment)**
 
-The transport widget round landed (through f0ed788): the README's
-"Custom transport" section defines the module interface —
-install-on-import with per-request resolution, the pinned
-`DddTransport` call profile, the optional `install()`/`uninstall()`
-lifecycle (clearing the knob asks a loaded module to leave; a cached
-re-save reinstalls), the two hosts (`<ddd-transport>` for terse status
-in the masthead, `<ddd-transport-settings>` for a module's controls
-under Settings → Transport; both live for the app's whole lifetime,
-one element moved, never re-created), and the transparency norm (act
-only on your method-and-path scope; forward every other request
-untouched, the same init by identity).
-`app/public/demoCustomTransport.js` is the worked example: its own
-WebCrypto Ed25519 key, managed in the settings host, signing each
-in-scope PUT's `PAY4PUT` header. Proposals untracked at the root:
-`payer-widget.md`, `ddd-transport-seam.md`, `demo-widget/`. Left:
+The module interface is the README's "Custom transport";
+`app/public/demoCustomTransport.js` is its worked example. From
+subbit's proposal, left:
 
 - **Ask 2**: package `client` importable in the browser and Node
-  (lib-mode app build or a `ddd-client-js` artifact), so harnesses and
-  the transport conformance kit drive the real client, not a driver
-  copy (`demo-widget/paid-chat.mjs` carries one).
-- **Cross-origin**: allow and expose the `subbit` header in
-  `crates/server/src/lib.rs`'s CORS layer; same-origin deployments need
-  nothing.
-- The knob's papercuts (predating the round): `transportUrl` rejects
-  query strings, so a cache-busting module URL is refused; another
-  tab's save doesn't refresh this tab's Settings display until reload
-  (same as the server field); the startup import races the first poll,
-  so a wrapper may miss it.
+  (lib-mode app build or a `ddd-client-js` artifact), so harnesses
+  drive the real client, not a copy of its driver loop.
+- **Conformance kit** (needs Ask 2): a Node script driving the real
+  `client` through a candidate transport against a scripted server.
+  It checks that reads pass through untouched; a paid write completes,
+  receipt applied; a refused first PUT plus admitted retry completes
+  the operation once, in two rounds with byte-identical bodies; a
+  terminal refusal rejects the call once, with the transport's cause;
+  an aborted signal leaves nothing in flight; two tabs keep the
+  transport's state consistent. subbit offers its payer as the first
+  consumer and the assertions.
+- **Cross-origin**: expose the `subbit` response header (the receipt)
+  in `crates/server/src/lib.rs`'s CORS layer. Request headers already
+  pass (`allow_headers` mirrors the request).
+- **Stateful demo.** `demoCustomTransport.js` keeps its key in memory
+  only, so a reload loses it. Persist it (wrapped under a
+  non-extractable `CryptoKey` in IndexedDB) and the PUT count, per
+  the README's "State"; its settings get an explicit erase.
+- Notice event: a module dispatches `ddd-transport-notice` on a host;
+  the app shows `detail.text` (plain, capped, prefixed with the
+  module's host) as a toast.
+- Document the style tokens modules may read (`--bg`, `--surface`,
+  `--soft`, `--text`, `--muted`, `--line`, `--accent`, `--on-accent`,
+  `--danger`, `--radius`, `--mono`) as best effort.
 - A manual browser/phone pass of the widget (no browser in the dev
   sandbox): the keycard's look, the settings host's park/move
   choreography, safe-area — and the small-screen bottom bar's tab
